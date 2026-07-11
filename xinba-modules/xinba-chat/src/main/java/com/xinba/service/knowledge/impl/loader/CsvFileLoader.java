@@ -1,0 +1,18 @@
+package com.xinba.service.knowledge.impl.loader;
+
+import com.xinba.service.knowledge.ResourceLoader;
+
+import java.io.InputStream;
+import java.util.List;
+
+public class CsvFileLoader implements ResourceLoader {
+    @Override
+    public String getContent(InputStream inputStream) {
+        return null;
+    }
+
+    @Override
+    public List<String> getChunkList(String content, String kid) {
+        return null;
+    }
+}

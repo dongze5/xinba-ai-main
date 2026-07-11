@@ -1,0 +1,3 @@
+com.xinba.common.encrypt.config.EncryptorAutoConfiguration
+com.xinba.common.encrypt.config.ApiDecryptAutoConfiguration
+

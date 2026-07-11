@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <parent>
+        <artifactId>xinba-ai</artifactId>
+        <groupId>com.xinba</groupId>
+        <version>${revision}</version>
+    </parent>
+    <modelVersion>4.0.0</modelVersion>
+
+    <modules>
+        <module>xinba-common-bom</module>
+        <module>xinba-common-chat</module>
+        <module>xinba-common-social</module>
+        <module>xinba-common-core</module>
+        <module>xinba-common-doc</module>
+        <module>xinba-common-excel</module>
+        <module>xinba-common-idempotent</module>
+        <module>xinba-common-job</module>
+        <module>xinba-common-log</module>
+        <module>xinba-common-mail</module>
+        <module>xinba-common-mybatis</module>
+        <module>xinba-common-oss</module>
+        <module>xinba-common-ratelimiter</module>
+        <module>xinba-common-redis</module>
+        <module>xinba-common-satoken</module>
+        <module>xinba-common-security</module>
+        <module>xinba-common-sms</module>
+        <module>xinba-common-web</module>
+        <module>xinba-common-translation</module>
+        <module>xinba-common-sensitive</module>
+        <module>xinba-common-json</module>
+        <module>xinba-common-encrypt</module>
+        <module>xinba-common-tenant</module>
+        <module>xinba-common-websocket</module>
+        <module>xinba-common-sse</module>
+    </modules>
+
+    <artifactId>xinba-common</artifactId>
+    <packaging>pom</packaging>
+
+    <description>
+        common 通用模块
+    </description>
+
+</project>

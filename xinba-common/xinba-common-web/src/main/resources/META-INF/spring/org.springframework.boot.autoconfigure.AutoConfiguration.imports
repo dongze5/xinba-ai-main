@@ -1,0 +1,6 @@
+com.xinba.common.web.config.CaptchaConfig
+com.xinba.common.web.config.DemoAutoConfiguration
+com.xinba.common.web.config.FilterConfig
+com.xinba.common.web.config.I18nConfig
+com.xinba.common.web.config.ResourcesConfig
+com.xinba.common.web.config.UndertowConfig

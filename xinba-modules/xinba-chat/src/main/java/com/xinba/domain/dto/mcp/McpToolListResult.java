@@ -1,0 +1,44 @@
+package com.xinba.domain.dto.mcp;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+import com.xinba.domain.entity.mcp.McpTool;
+
+import java.util.List;
+
+/**
+ * MCP 工具列表返回结果
+ *
+ * @author xinba team
+ */
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class McpToolListResult {
+
+    /**
+     * 是否成功
+     */
+    private boolean success;
+
+    /**
+     * 工具列表
+     */
+    private List<McpTool> data;
+
+    /**
+     * 总数
+     */
+    private int total;
+
+    public static McpToolListResult of(List<McpTool> data) {
+        return McpToolListResult.builder()
+            .success(true)
+            .data(data)
+            .total(data != null ? data.size() : 0)
+            .build();
+    }
+}

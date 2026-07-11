@@ -1,0 +1,6 @@
+com.xinba.common.translation.config.TranslationConfig
+com.xinba.common.translation.core.impl.DeptNameTranslationImpl
+com.xinba.common.translation.core.impl.DictTypeTranslationImpl
+com.xinba.common.translation.core.impl.OssUrlTranslationImpl
+com.xinba.common.translation.core.impl.UserNameTranslationImpl
+com.xinba.common.translation.core.impl.NicknameTranslationImpl
