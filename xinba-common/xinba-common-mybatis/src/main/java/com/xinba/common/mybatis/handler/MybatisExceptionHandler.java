@@ -38,6 +38,9 @@ public class MybatisExceptionHandler {
         String requestURI = request.getRequestURI();
         Throwable root = getRootCause(e);
         if (root instanceof NotLoginException) {
+            String tokenHeader = request.getHeader("Authorization");
+            log.info("--- [数据校验拦截] 检测到 NotLoginException，当前请求的 Authorization 头: [{}], SaToken 尝试解析的 Token: [{}] ---", 
+                tokenHeader, cn.dev33.satoken.stp.StpUtil.getTokenValue());
             log.error("请求地址'{}',认证失败'{}',无法访问系统资源", requestURI, root.getMessage());
             return R.fail(HttpStatus.HTTP_UNAUTHORIZED, "认证失败，无法访问系统资源");
         }

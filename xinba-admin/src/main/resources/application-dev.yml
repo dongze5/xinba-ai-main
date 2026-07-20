@@ -269,3 +269,11 @@ justauth:
       redirect-uri: ${justauth.address}/social-callback?source=gitea
 
 AGENT_ALLOWED_TABLES: ""
+
+# 微信小程序配置
+wechat:
+  xcx:
+    appid: wx46344d000d654be4
+    secret: 0f4d1232cff3ff2c3a92bc8f873708ac
+    tenant-id: "000000"
+

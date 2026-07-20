@@ -197,6 +197,15 @@ public interface ISysUserService {
     boolean updateUserAvatar(Long userId, Long avatar);
 
     /**
+     * 绑定用户手机号
+     *
+     * @param userId      用户ID
+     * @param phonenumber 手机号
+     * @return 结果
+     */
+    int updateUserPhone(Long userId, String phonenumber);
+
+    /**
      * 重置用户密码
      *
      * @param userId   用户ID

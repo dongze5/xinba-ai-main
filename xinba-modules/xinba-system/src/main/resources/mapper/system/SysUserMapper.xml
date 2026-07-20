@@ -40,7 +40,7 @@
     </select>
 
     <select id="selectUserByOpenId" parameterType="String" resultMap="SysUserResult">
-        select u.user_id, u.user_balance,u.dept_id, u.nick_name, u.user_name, u.email, u.avatar, u.phonenumber, u.sex,
+        select u.user_id, u.tenant_id, u.user_balance, u.user_type, u.dept_id, u.nick_name, u.user_name, u.email, u.avatar, u.phonenumber, u.sex,
                u.status, u.del_flag, u.login_ip, u.login_date, u.create_by, u.create_time, u.remark,
                d.dept_name, d.leader, u1.user_name as leaderName
         from sys_user u

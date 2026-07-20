@@ -10,6 +10,18 @@ import com.baomidou.lock.annotation.Lock4j;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import me.zhyd.oauth.model.AuthUser;
+import me.zhyd.oauth.config.AuthConfig;
+import me.zhyd.oauth.model.AuthCallback;
+import me.zhyd.oauth.model.AuthResponse;
+import me.zhyd.oauth.model.AuthToken;
+import me.zhyd.oauth.request.AuthRequest;
+import me.zhyd.oauth.request.AuthWechatMiniProgramRequest;
+import cn.hutool.core.util.IdUtil;
+import cn.hutool.crypto.digest.BCrypt;
+import cn.dev33.satoken.stp.parameter.SaLoginParameter;
+import com.xinba.system.domain.bo.SysUserBo;
+import com.xinba.system.domain.bo.SysDeptBo;
+import com.xinba.common.core.enums.UserType;
 import com.xinba.common.core.constant.CacheConstants;
 import com.xinba.common.core.constant.Constants;
 import com.xinba.common.core.constant.SystemConstants;
@@ -62,6 +74,17 @@ public class SysLoginService {
     private final ISysDeptService deptService;
     private final ISysPostService postService;
     private final SysUserMapper userMapper;
+    private final ISysUserService userService;
+
+    @Value("${wechat.xcx.appid:}")
+    private String xcxAppid;
+
+    @Value("${wechat.xcx.secret:}")
+    private String xcxSecret;
+
+    @Value("${wechat.xcx.tenant-id:000000}")
+    private String xcxTenantId;
+
 
 
     /**
@@ -246,5 +269,115 @@ public class SysLoginService {
             throw new TenantException("tenant.expired");
         }
     }
+
+    /**
+     * 小程序微信登录
+     * @param xcxCode 小程序调用 wx.login 获取的 code
+     * @param reqTenantId 接口请求的租户ID（可选）
+     * @param client 客户端配置对象
+     * @return 登录结果
+     */
+    public LoginVo xcxLogin(String xcxCode, String reqTenantId, SysClientVo client) {
+        if (StringUtils.isBlank(xcxAppid) || StringUtils.isBlank(xcxSecret)) {
+            throw new ServiceException("微信小程序登录未配置appid或secret，请在后端 application.yml 中配置 wechat.xcx 项");
+        }
+        log.info("--- [微信登录校验] 当前调用微信接口加载的配置 AppID: [{}], Secret: [{}], Code: [{}] ---", xcxAppid, xcxSecret, xcxCode);
+        // 校验 appid + secret + xcxCode 获取 session_key 与 openid
+        AuthRequest authRequest = new AuthWechatMiniProgramRequest(AuthConfig.builder()
+            .clientId(xcxAppid).clientSecret(xcxSecret)
+            .ignoreCheckRedirectUri(true).ignoreCheckState(true).build());
+        AuthCallback authCallback = new AuthCallback();
+        authCallback.setCode(xcxCode);
+        AuthResponse<AuthUser> resp = authRequest.login(authCallback);
+
+        String openid;
+        if (resp.ok()) {
+            AuthToken token = resp.getData().getToken();
+            openid = token.getOpenId();
+        } else {
+            log.error("微信登录凭证校验失败: {}", resp.getMsg());
+            throw new ServiceException("微信登录凭证校验失败: " + resp.getMsg());
+        }
+        
+        // 1. 计算应注册/绑定的租户（公司）
+        String tenantId = StringUtils.defaultIfBlank(reqTenantId, xcxTenantId);
+        if (StringUtils.isBlank(tenantId)) {
+            tenantId = TenantConstants.DEFAULT_TENANT_ID;
+        }
+
+        // 2. 通过 openid 查询用户 (在租户上下文中查询)
+        String finalTenantId = tenantId;
+        SysUserVo user = TenantHelper.dynamic(finalTenantId, () -> userService.selectUserByOpenId(openid));
+        
+        // 3. 如果不存在，自动注册
+        if (ObjectUtil.isNull(user)) {
+            user = TenantHelper.dynamic(finalTenantId, () -> {
+                // 查找“小程序用户”部门
+                SysDeptBo deptBo = new SysDeptBo();
+                deptBo.setDeptName("小程序用户");
+                List<SysDeptVo> depts = DataPermissionHelper.ignore(() -> deptService.selectDeptList(deptBo));
+                Long deptId = null;
+                if (CollUtil.isNotEmpty(depts)) {
+                    deptId = depts.get(0).getDeptId();
+                } else {
+                    log.warn("租户 {} 下未找到名称为 '小程序用户' 的部门，微信小程序新注册用户 deptId 将设为 null", finalTenantId);
+                }
+                
+                SysUserBo userBo = new SysUserBo();
+                // 避免用户名冲突，用户名使用 wx_ + 雪花 ID 保证唯一，防止超出数据库 30 字符长度限制
+                userBo.setUserName("wx_" + IdUtil.getSnowflakeNextId());
+                userBo.setOpenId(openid);
+                userBo.setNickName("微信用户");
+                userBo.setStatus(SystemConstants.NORMAL);
+                userBo.setUserType(UserType.APP_USER.getUserType());
+                userBo.setDeptId(deptId);
+                // 自动生成随机加密密码
+                userBo.setPassword(BCrypt.hashpw(IdUtil.fastSimpleUUID()));
+                
+                boolean regSuccess = userService.registerUser(userBo, finalTenantId);
+                if (!regSuccess) {
+                    throw new ServiceException("微信用户自动注册失败");
+                }
+                
+                return userService.selectUserByOpenId(openid);
+            });
+            
+            if (ObjectUtil.isNull(user)) {
+                throw new ServiceException("获取新注册微信用户失败");
+            }
+        } else if (SystemConstants.DISABLE.equals(user.getStatus())) {
+            throw new ServiceException("您的微信账号已被停用，请联系管理员！");
+        }
+        
+        // 4. 构建 LoginUser 并生成 token
+        SysUserVo finalUser = user;
+        LoginUser loginUser = TenantHelper.dynamic(finalUser.getTenantId(), () -> {
+            return buildLoginUser(finalUser);
+        });
+        
+        loginUser.setClientKey(client.getClientKey());
+        loginUser.setDeviceType(client.getDeviceType());
+        
+        SaLoginParameter model = new SaLoginParameter();
+        model.setDeviceType(client.getDeviceType());
+        model.setTimeout(client.getTimeout());
+        model.setActiveTimeout(client.getActiveTimeout());
+        model.setExtra(LoginHelper.CLIENT_KEY, client.getClientId());
+        
+        // 生成token
+        LoginHelper.login(loginUser, model);
+        
+        // 记录登录日志与登录信息
+        recordLogininfor(finalUser.getTenantId(), finalUser.getUserName(), Constants.LOGIN_SUCCESS, MessageUtils.message("user.login.success"));
+        recordLoginInfo(finalUser.getUserId(), ServletUtils.getClientIP());
+        
+        LoginVo loginVo = new LoginVo();
+        loginVo.setAccessToken(StpUtil.getTokenValue());
+        loginVo.setExpireIn(StpUtil.getTokenTimeout());
+        loginVo.setClientId(client.getClientId());
+        loginVo.setOpenid(openid);
+        return loginVo;
+    }
+
 
 }

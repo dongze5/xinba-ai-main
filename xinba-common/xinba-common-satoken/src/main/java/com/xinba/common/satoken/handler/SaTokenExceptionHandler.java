@@ -45,6 +45,17 @@ public class SaTokenExceptionHandler {
     @ExceptionHandler(NotLoginException.class)
     public R<Void> handleNotLoginException(NotLoginException e, HttpServletRequest request) {
         String requestURI = request.getRequestURI();
+        String tokenHeader = request.getHeader("Authorization");
+        String headerCid = request.getHeader("clientid");
+        String paramCid = request.getParameter("clientid");
+        String tokenCid = null;
+        try {
+            tokenCid = cn.dev33.satoken.stp.StpUtil.getExtra("clientid").toString();
+        } catch (Exception ex) {
+            // ignore
+        }
+        log.info("--- [SaToken接口拦截] 请求地址: [{}], Authorization 头: [{}], headerCid: [{}], paramCid: [{}], tokenCid: [{}] ---", 
+            requestURI, tokenHeader, headerCid, paramCid, tokenCid);
         log.error("请求地址'{}',认证失败'{}',无法访问系统资源", requestURI, e.getMessage());
         return R.fail(HttpStatus.HTTP_UNAUTHORIZED, "认证失败，无法访问系统资源");
     }

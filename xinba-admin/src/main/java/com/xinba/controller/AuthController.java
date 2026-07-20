@@ -18,6 +18,7 @@ import com.xinba.common.core.domain.R;
 import com.xinba.common.core.domain.model.LoginBody;
 import com.xinba.common.core.domain.model.RegisterBody;
 import com.xinba.common.core.domain.model.SocialLoginBody;
+import com.xinba.common.core.domain.model.WxLoginBody;
 import com.xinba.common.core.utils.*;
 import com.xinba.common.encrypt.annotation.ApiEncrypt;
 import com.xinba.common.json.utils.JsonUtils;
@@ -108,6 +109,25 @@ public class AuthController {
         }, 5, TimeUnit.SECONDS);
         return R.ok(loginVo);
     }
+
+    /**
+     * 小程序微信授权登录
+     *
+     * @param body 微信登录参数
+     * @return 结果
+     */
+    @ApiEncrypt // api-decrypt api接口加密 前端小程序就必须用 RSA 公钥对发出的 Request Body（如登录数据）进行强加密
+    @PostMapping("/wxLogin")
+    public R<LoginVo> wxLogin(@Validated @RequestBody WxLoginBody body) {
+        // 获取默认的小程序/APP客户端配置 (clientId 为 "445f3912cb13164713f05689d0c50def")
+        SysClientVo client = clientService.queryByClientId("445f3912cb13164713f05689d0c50def");
+        if (ObjectUtil.isNull(client)) {
+            return R.fail("未找到小程序客户端配置，请联系管理员！");
+        }
+        LoginVo loginVo = loginService.xcxLogin(body.getCode(), body.getTenantId(), client);
+        return R.ok(loginVo);
+    }
+
 
     /**
      * 获取跳转URL

@@ -380,10 +380,15 @@ public class SysUserServiceImpl implements ISysUserService, UserService {
      */
     @Override
     public int updateUserStatus(Long userId, String status) {
-        return baseMapper.update(null,
+        int flag = baseMapper.update(null,
             new LambdaUpdateWrapper<SysUser>()
                 .set(SysUser::getStatus, status)
                 .eq(SysUser::getUserId, userId));
+        if (flag > 0 && "1".equals(status)) {
+            cn.dev33.satoken.stp.StpUtil.logout(com.xinba.common.core.enums.UserType.SYS_USER.getUserType() + ":" + userId);
+            cn.dev33.satoken.stp.StpUtil.logout(com.xinba.common.core.enums.UserType.APP_USER.getUserType() + ":" + userId);
+        }
+        return flag;
     }
 
     /**
@@ -398,9 +403,9 @@ public class SysUserServiceImpl implements ISysUserService, UserService {
         return baseMapper.update(null,
             new LambdaUpdateWrapper<SysUser>()
                 .set(ObjectUtil.isNotNull(user.getNickName()), SysUser::getNickName, user.getNickName())
-                .set(SysUser::getPhonenumber, user.getPhonenumber())
-                .set(SysUser::getEmail, user.getEmail())
-                .set(SysUser::getSex, user.getSex())
+                .set(ObjectUtil.isNotNull(user.getPhonenumber()), SysUser::getPhonenumber, user.getPhonenumber())
+                .set(ObjectUtil.isNotNull(user.getEmail()), SysUser::getEmail, user.getEmail())
+                .set(ObjectUtil.isNotNull(user.getSex()), SysUser::getSex, user.getSex())
                 .eq(SysUser::getUserId, user.getUserId()));
     }
 
@@ -417,6 +422,21 @@ public class SysUserServiceImpl implements ISysUserService, UserService {
             new LambdaUpdateWrapper<SysUser>()
                 .set(SysUser::getAvatar, avatar)
                 .eq(SysUser::getUserId, userId)) > 0;
+    }
+
+    /**
+     * 绑定用户手机号
+     *
+     * @param userId      用户ID
+     * @param phonenumber 手机号
+     * @return 结果
+     */
+    @Override
+    public int updateUserPhone(Long userId, String phonenumber) {
+        return baseMapper.update(null,
+            new LambdaUpdateWrapper<SysUser>()
+                .set(SysUser::getPhonenumber, phonenumber)
+                .eq(SysUser::getUserId, userId));
     }
 
     /**
@@ -561,6 +581,11 @@ public class SysUserServiceImpl implements ISysUserService, UserService {
         int flag = baseMapper.deleteByIds(ids);
         if (flag < 1) {
             throw new ServiceException("删除用户失败!");
+        }
+        // 同步将该用户在 SaToken (Redis) 中的所有登录状态注销，防止其凭证在缓存中残留
+        for (Long userId : userIds) {
+            cn.dev33.satoken.stp.StpUtil.logout(com.xinba.common.core.enums.UserType.SYS_USER.getUserType() + ":" + userId);
+            cn.dev33.satoken.stp.StpUtil.logout(com.xinba.common.core.enums.UserType.APP_USER.getUserType() + ":" + userId);
         }
         return flag;
     }

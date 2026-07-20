@@ -270,3 +270,11 @@ justauth:
       redirect-uri: ${justauth.address}/social-callback?source=gitea
 
 AGENT_ALLOWED_TABLES: "abtest_rule,abtest_project,agent_ban_log,agent_ban_logs,agent_install_sub_task,agent_install_sum_task,agent_install_task"
+
+# 微信小程序配置
+wechat:
+  xcx:
+    appid: wx46344d000d654be4
+    secret: 0f4d1232cff3ff2c3a92bc8f873708ac
+    tenant-id: "000000"
+
