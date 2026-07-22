@@ -38,6 +38,11 @@ public class SysUser extends TenantEntity {
     private Double userBalance;
 
     /**
+     * 积分余额
+     */
+    private Long points;
+
+    /**
      * 部门ID
      */
     private Long deptId;

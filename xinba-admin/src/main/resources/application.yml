@@ -455,4 +455,14 @@ wechat:
     appid: wx09cb9a25719bb57c
     secret: 6434bc3392390e44842d51c8730e846b
     tenant-id: "000000"
+  # 小程序虚拟支付（积分充值，道具直购模式）
+  xpay:
+    # 虚拟支付应用ID（商户后台的 offerid）
+    offer-id: "1450597848"
+    # 虚拟支付 AppKey（支付密钥，用于计算 paySig）。现网与沙箱密钥不同，务必填写  正式环境:ixdAagc6SGA7yZgmhWNg8h0HgDEQNcXE
+    app-key: "clrdHr06uWw7IMqAgFUtmH81z2sEINJC"
+    # 环境：0=正式环境，1=沙箱环境
+    env: 1
+    # 消息推送 Token（用于校验微信支付回调签名，需与小程序后台「消息推送」配置一致）
+    notify-token: "IY270yOCJqvyiu6hYcR0vNU5vLI6TEwf"
 

@@ -17,7 +17,11 @@ import me.zhyd.oauth.model.AuthToken;
 import me.zhyd.oauth.request.AuthRequest;
 import me.zhyd.oauth.request.AuthWechatMiniProgramRequest;
 import cn.hutool.core.util.IdUtil;
+import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.digest.BCrypt;
+import cn.hutool.http.HttpUtil;
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
 import cn.dev33.satoken.stp.parameter.SaLoginParameter;
 import com.xinba.system.domain.bo.SysUserBo;
 import com.xinba.system.domain.bo.SysDeptBo;
@@ -281,22 +285,19 @@ public class SysLoginService {
         if (StringUtils.isBlank(xcxAppid) || StringUtils.isBlank(xcxSecret)) {
             throw new ServiceException("微信小程序登录未配置appid或secret，请在后端 application.yml 中配置 wechat.xcx 项");
         }
-        log.info("--- [微信登录校验] 当前调用微信接口加载的配置 AppID: [{}], Secret: [{}], Code: [{}] ---", xcxAppid, xcxSecret, xcxCode);
-        // 校验 appid + secret + xcxCode 获取 session_key 与 openid
-        AuthRequest authRequest = new AuthWechatMiniProgramRequest(AuthConfig.builder()
-            .clientId(xcxAppid).clientSecret(xcxSecret)
-            .ignoreCheckRedirectUri(true).ignoreCheckState(true).build());
-        AuthCallback authCallback = new AuthCallback();
-        authCallback.setCode(xcxCode);
-        AuthResponse<AuthUser> resp = authRequest.login(authCallback);
-
-        String openid;
-        if (resp.ok()) {
-            AuthToken token = resp.getData().getToken();
-            openid = token.getOpenId();
-        } else {
-            log.error("微信登录凭证校验失败: {}", resp.getMsg());
-            throw new ServiceException("微信登录凭证校验失败: " + resp.getMsg());
+        log.info("--- [微信登录校验] 当前调用微信接口加载的配置 AppID: [{}], Code: [{}] ---", xcxAppid, xcxCode);
+        // 直接调用微信 code2session 接口，一次性获取 openid 与 session_key
+        // （JustAuth 的 AuthToken 不返回 session_key，而虚拟支付签名必须用到它）
+        String sessionUrl = String.format(
+            "https://api.weixin.qq.com/sns/jscode2session?appid=%s&secret=%s&js_code=%s&grant_type=authorization_code",
+            xcxAppid, xcxSecret, xcxCode);
+        String sessionResp = HttpUtil.get(sessionUrl);
+        JSONObject sessionObj = JSONUtil.parseObj(sessionResp);
+        String openid = sessionObj.getStr("openid");
+        String sessionKey = sessionObj.getStr("session_key");
+        if (StrUtil.isBlank(openid)) {
+            log.error("微信登录凭证校验失败: {}", sessionResp);
+            throw new ServiceException("微信登录凭证校验失败: " + sessionObj.getStr("errmsg"));
         }
         
         // 1. 计算应注册/绑定的租户（公司）
@@ -351,6 +352,13 @@ public class SysLoginService {
         
         // 4. 构建 LoginUser 并生成 token
         SysUserVo finalUser = user;
+
+        // 保存 session_key 到 Redis，供小程序虚拟支付签名使用（微信 session_key 有效期约 3 天）
+        if (StringUtils.isNotBlank(sessionKey)) {
+            RedisUtils.setCacheObject(ISysPointsService.SESSION_KEY_CACHE + finalUser.getUserId(),
+                sessionKey, Duration.ofDays(3));
+        }
+
         LoginUser loginUser = TenantHelper.dynamic(finalUser.getTenantId(), () -> {
             return buildLoginUser(finalUser);
         });

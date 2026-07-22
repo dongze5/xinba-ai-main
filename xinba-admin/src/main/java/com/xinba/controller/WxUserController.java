@@ -79,6 +79,7 @@ public class WxUserController {
         map.put("phonenumber", user.getPhonenumber());
         map.put("sex", user.getSex());
         map.put("userBalance", user.getUserBalance());
+        map.put("points", user.getPoints());
 
         return R.ok(map);
     }

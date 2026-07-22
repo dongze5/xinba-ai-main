@@ -3,6 +3,7 @@ package com.xinba;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.metrics.buffering.BufferingApplicationStartup;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -12,6 +13,7 @@ import java.net.ServerSocket;
  *
  * @author Lion Li
  */
+@EnableScheduling //开启定时任务注解
 @SpringBootApplication
 public class XinbaAIApplication {
 
