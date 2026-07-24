@@ -29,7 +29,8 @@ public class DifyChatServiceImpl implements AbstractChatService {
 
     @Override
     public StreamingChatModel buildStreamingChatModel(ChatModelVo chatModelVo, ChatRequest chatRequest) {
-        Long sessionId = chatRequest.getSessionId();
+        String sessionIdStr = chatRequest.getSessionId();
+        Long sessionId = sessionIdStr != null ? Long.valueOf(sessionIdStr) : null;
         String currentConversationId = null;
 
         // 1. 获取会话记录以获取已绑定的 Dify 会话 ID

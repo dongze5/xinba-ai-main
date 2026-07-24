@@ -156,6 +156,7 @@ public class SysConfigServiceImpl implements ISysConfigService, ConfigService {
                 CacheUtils.evict(CacheNames.SYS_CONFIG, temp.getConfigKey());
             }
             row = baseMapper.updateById(config);
+            CacheUtils.evict(CacheNames.SYS_CONFIG, config.getConfigKey());
         } else {
             CacheUtils.evict(CacheNames.SYS_CONFIG, config.getConfigKey());
             row = baseMapper.update(config, new LambdaQueryWrapper<SysConfig>()

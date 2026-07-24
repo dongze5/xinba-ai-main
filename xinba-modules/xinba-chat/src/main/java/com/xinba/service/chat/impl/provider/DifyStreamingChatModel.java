@@ -94,7 +94,9 @@ public class DifyStreamingChatModel implements StreamingChatModel {
         }
 
         // 4. 调用 SDK 的流式接口进行传输，配置 60 秒超时以应对 Dify 云端在多轮对话中会话历史加载较慢的情形
+        // 强制配置 NO_PROXY 直连，屏蔽本地 127.0.0.1:7890 系统代理残留的干扰
         okhttp3.OkHttpClient customClient = new okhttp3.OkHttpClient.Builder()
+                .proxy(java.net.Proxy.NO_PROXY)
                 .connectTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
                 .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)

@@ -83,6 +83,26 @@ public interface ISysPointsService {
     boolean deductPoints(Long userId, int points, String title);
 
     /**
+     * 扣除 AI 对话积分（1 积分 = 200 Tokens，不足 1 积分按 1 积分扣除）
+     *
+     * @param userId         用户ID
+     * @param totalTokens    消耗的 Total Tokens
+     * @param modelName      模型名称
+     * @param conversationId 会话ID
+     * @return 是否扣除成功
+     */
+    boolean deductChatPoints(Long userId, Long totalTokens, String modelName, String conversationId);
+
+    /**
+     * 扣除 AI 生图积分（固定 50 积分 / 张）
+     *
+     * @param userId    用户ID
+     * @param modelName 模型名称
+     * @return 是否扣除成功
+     */
+    boolean deductImagePoints(Long userId, String modelName);
+
+    /**
      * 管理员手动为用户充值积分（不走支付，直接入账并记录充值流水）。
      * 操作人由 MyBatis-Plus 自动填充到流水的 create_by 字段。
      *

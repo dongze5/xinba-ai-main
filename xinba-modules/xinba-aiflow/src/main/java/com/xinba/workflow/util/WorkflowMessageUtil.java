@@ -62,7 +62,7 @@ public class WorkflowMessageUtil {
 
         if (sessionId != null && userId != null) {
             ChatRequest chatRequest = new ChatRequest();
-            chatRequest.setSessionId(sessionId);
+            chatRequest.setSessionId(String.valueOf(sessionId));
             WorkflowUtil workflowUtil = SpringUtils.getBean(WorkflowUtil.class);
             // todo 保存消息
             //workflowUtil.saveChatMessage(chatRequest, userId, message, RoleType.WORKFLOW.getName(), new ChatModelVo());

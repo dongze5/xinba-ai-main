@@ -53,9 +53,12 @@ public class ChatRequest {
     /**
      * 会话id
      */
-    @JsonSerialize(using = ToStringSerializer.class)
-    @JSONField(serializeUsing = String.class)
-    private Long sessionId;
+    private String sessionId;
+
+    /**
+     * 会话名称 (用于新建会话时指定标题)
+     */
+    private String sessionName;
 
     /**
      * 知识库id
@@ -68,11 +71,9 @@ public class ChatRequest {
     private String appId;
 
     /**
-     * 对话id(每个聊天窗口都不一样)
+     * 对话id(每个聊天窗口都不一样)，用于积分流水关联
      */
-    @JsonSerialize(using = ToStringSerializer.class)
-    @JSONField(serializeUsing = String.class)
-    private Long uuid;
+    private String uuid;
 
     /**
      * 是否启用深度思考

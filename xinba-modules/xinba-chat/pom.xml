@@ -21,6 +21,11 @@
 
         <dependency>
             <groupId>com.xinba</groupId>
+            <artifactId>xinba-system</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.xinba</groupId>
             <artifactId>xinba-common-sse</artifactId>
         </dependency>
 

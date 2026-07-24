@@ -27,6 +27,7 @@ import com.xinba.system.domain.vo.SysPointsPackageVo;
 import com.xinba.system.mapper.SysPointsLedgerMapper;
 import com.xinba.system.mapper.SysPointsOrderMapper;
 import com.xinba.system.mapper.SysUserMapper;
+import com.xinba.system.service.ISysConfigService;
 import com.xinba.system.service.ISysPointsPackageService;
 import com.xinba.system.service.ISysPointsService;
 import lombok.RequiredArgsConstructor;
@@ -57,6 +58,7 @@ public class SysPointsServiceImpl implements ISysPointsService {
     private final SysPointsLedgerMapper ledgerMapper;
     private final SysUserMapper sysUserMapper;
     private final ISysPointsPackageService pointsPackageService;
+    private final ISysConfigService configService;
 
     @Value("${wechat.xpay.offer-id:}")
     private String offerId;
@@ -233,15 +235,15 @@ public class SysPointsServiceImpl implements ISysPointsService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public boolean deductPoints(Long userId, int points, String title) {
-        // 原子扣减：余额充足才成功，避免并发透支
-        int rows = sysUserMapper.update(null, Wrappers.<SysUser>lambdaUpdate()
+        // 原子扣减：在数据权限忽略上下文中执行，避免异步子线程缺乏 SaTokenContext 导致报错
+        int rows = DataPermissionHelper.ignore(() -> sysUserMapper.update(null, Wrappers.<SysUser>lambdaUpdate()
             .eq(SysUser::getUserId, userId)
             .ge(SysUser::getPoints, points)
-            .setSql("points = points - " + points));
+            .setSql("points = points - " + points)));
         if (rows == 0) {
             return false;
         }
-        SysUser user = sysUserMapper.selectById(userId);
+        SysUser user = DataPermissionHelper.ignore(() -> sysUserMapper.selectById(userId));
         long balance = user != null && user.getPoints() != null ? user.getPoints() : 0L;
 
         SysPointsLedger ledger = new SysPointsLedger();
@@ -252,6 +254,84 @@ public class SysPointsServiceImpl implements ISysPointsService {
         ledger.setBalance(balance);
         ledger.setTitle(title);
         ledgerMapper.insert(ledger);
+        return true;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean deductChatPoints(Long userId, Long totalTokens, String modelName, String conversationId) {
+        if (userId == null || totalTokens == null || totalTokens <= 0) {
+            return true;
+        }
+        // 从系统配置读取：1 积分 = ? Tokens（默认 200），不足 1 积分按 1 积分扣除
+        String cfg = TenantHelper.ignore(() -> configService.selectConfigByKey("ai.chat.tokens.per.point"));
+        int tokensPerPoint = StrUtil.isNotBlank(cfg) ? Integer.parseInt(cfg) : 200;
+        int points = (int) Math.max(1, Math.ceil((double) totalTokens / tokensPerPoint));
+        log.info("AI对话计费: cfg={}, tokensPerPoint={}, totalTokens={}, points={}", cfg, tokensPerPoint, totalTokens, points);
+
+        // 原子扣减
+        int rows = DataPermissionHelper.ignore(() -> sysUserMapper.update(null, Wrappers.<SysUser>lambdaUpdate()
+            .eq(SysUser::getUserId, userId)
+            .ge(SysUser::getPoints, points)
+            .setSql("points = points - " + points)));
+        if (rows == 0) {
+            log.warn("用户 [{}] 积分余额不足，无法扣除 AI 对话 {} 积分 (对应 {} Tokens)", userId, points, totalTokens);
+            return false;
+        }
+        SysUser user = DataPermissionHelper.ignore(() -> sysUserMapper.selectById(userId));
+        long balance = user != null && user.getPoints() != null ? user.getPoints() : 0L;
+
+        SysPointsLedger ledger = new SysPointsLedger();
+        ledger.setLedgerId(IdUtil.getSnowflakeNextId());
+        ledger.setUserId(userId);
+        ledger.setType("consume");
+        ledger.setPoints(-points);
+        ledger.setBalance(balance);
+        ledger.setTitle("对话消耗");
+        ledger.setConsumeType("chat");
+        ledger.setTokens(totalTokens);
+        ledger.setModelName(modelName);
+        ledger.setConversationId(conversationId);
+        ledgerMapper.insert(ledger);
+
+        log.info("用户 [{}] AI对话成功扣除 {} 积分 (对应 {} Tokens)", userId, points, totalTokens);
+        return true;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean deductImagePoints(Long userId, String modelName) {
+        if (userId == null) {
+            return true;
+        }
+        // 从系统配置读取：生图 ? 积分/张（默认 50）
+        String cfg = TenantHelper.ignore(() -> configService.selectConfigByKey("ai.image.points.per.image"));
+        int points = StrUtil.isNotBlank(cfg) ? Integer.parseInt(cfg) : 50;
+
+        // 原子扣减
+        int rows = DataPermissionHelper.ignore(() -> sysUserMapper.update(null, Wrappers.<SysUser>lambdaUpdate()
+            .eq(SysUser::getUserId, userId)
+            .ge(SysUser::getPoints, points)
+            .setSql("points = points - " + points)));
+        if (rows == 0) {
+            log.warn("用户 [{}] 积分余额不足，无法扣除 AI 生图 {} 积分", userId, points);
+            return false;
+        }
+        SysUser user = DataPermissionHelper.ignore(() -> sysUserMapper.selectById(userId));
+        long balance = user != null && user.getPoints() != null ? user.getPoints() : 0L;
+
+        SysPointsLedger ledger = new SysPointsLedger();
+        ledger.setLedgerId(IdUtil.getSnowflakeNextId());
+        ledger.setUserId(userId);
+        ledger.setType("consume");
+        ledger.setPoints(-points);
+        ledger.setBalance(balance);
+        ledger.setTitle("生图消耗");
+        ledger.setConsumeType("image");
+        ledger.setModelName(modelName);
+        ledgerMapper.insert(ledger);
+
+        log.info("用户 [{}] AI生图成功扣除 {} 积分", userId, points);
         return true;
     }
 

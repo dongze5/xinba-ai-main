@@ -112,7 +112,7 @@ public class WorkflowUtil{
         Long sessionId = wfState.getSessionId();
         // 定义模型调用对象
         ChatRequest chatRequest = new ChatRequest();
-        chatRequest.setSessionId(sessionId);
+        chatRequest.setSessionId(sessionId != null ? String.valueOf(sessionId) : null);
         chatRequest.setEnableThinking(false);
         chatRequest.setModel(modelName);
         chatRequest.setContent(prompt);

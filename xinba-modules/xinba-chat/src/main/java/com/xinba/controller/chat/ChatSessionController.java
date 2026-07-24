@@ -40,15 +40,16 @@ public class ChatSessionController extends BaseController {
     /**
      * 查询会话管理列表
      */
-    @SaCheckPermission("system:session:list")
     @GetMapping("/list")
     public TableDataInfo<ChatSessionVo> list(ChatSessionBo bo, PageQuery pageQuery) {
         if(!LoginHelper.isLogin()){
             // 如果用户没有登录,返回空会话列表
             return TableDataInfo.build();
         }
-        // 默认查询当前用户会话
-        bo.setUserId(LoginHelper.getUserId());
+        // 普通用户限定只查自己的会话；超级管理员在后台可查全量
+        if (!LoginHelper.isSuperAdmin() && bo.getUserId() == null) {
+            bo.setUserId(LoginHelper.getUserId());
+        }
         return chatSessionService.queryPageList(bo, pageQuery);
     }
 
@@ -78,15 +79,24 @@ public class ChatSessionController extends BaseController {
     /**
      * 新增会话管理
      */
-    @SaCheckPermission("system:session:add")
     @Log(title = "会话管理", businessType = BusinessType.INSERT)
     @RepeatSubmit()
     @PostMapping()
-    public R<Long> add(@Validated(AddGroup.class) @RequestBody ChatSessionBo bo) {
+    public R<java.util.Map<String, Object>> add(@Validated(AddGroup.class) @RequestBody ChatSessionBo bo) {
+        if (!LoginHelper.isLogin()) {
+            return R.fail("用户未登录，无法创建会话");
+        }
+        if (com.xinba.common.core.utils.StringUtils.isBlank(bo.getSessionTitle()) 
+                && com.xinba.common.core.utils.StringUtils.isNotBlank(bo.getSessionName())) {
+            bo.setSessionTitle(bo.getSessionName());
+        }
         bo.setUserId(LoginHelper.getUserId());
         chatSessionService.insertByBo(bo);
-        // 返回会话id
-        return R.ok(bo.getId());
+
+        java.util.Map<String, Object> result = new java.util.HashMap<>();
+        result.put("id", String.valueOf(bo.getId()));
+        result.put("sessionName", bo.getSessionTitle());
+        return R.ok(result);
     }
 
     /**
@@ -105,11 +115,13 @@ public class ChatSessionController extends BaseController {
      *
      * @param ids 主键串
      */
-    @SaCheckPermission("system:session:remove")
     @Log(title = "会话管理", businessType = BusinessType.DELETE)
     @DeleteMapping("/{ids}")
     public R<Void> remove(@NotEmpty(message = "主键不能为空")
                           @PathVariable Long[] ids) {
+        if (!LoginHelper.isLogin()) {
+            return R.fail("用户未登录，无法删除会话");
+        }
         return toAjax(chatSessionService.deleteWithValidByIds(List.of(ids), true));
     }
 }

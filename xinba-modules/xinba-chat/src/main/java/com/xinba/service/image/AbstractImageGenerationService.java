@@ -1,14 +1,21 @@
 package com.xinba.service.image;
 
-import lombok.extern.slf4j.Slf4j;
-import com.xinba.common.chat.service.image.IImageGenerationService;
 import com.xinba.common.chat.domain.vo.chat.ChatModelVo;
 import com.xinba.common.chat.entity.image.ImageContext;
+import com.xinba.common.chat.service.image.IImageGenerationService;
+import com.xinba.common.core.utils.StringUtils;
+import com.xinba.common.satoken.utils.LoginHelper;
+import com.xinba.system.service.ISysPointsService;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.annotation.Validated;
 
 @Slf4j
 @Validated
 public abstract class AbstractImageGenerationService implements IImageGenerationService {
+
+    @Autowired
+    protected ISysPointsService pointsService;
 
     /**
      * 根据文字生成图片
@@ -25,7 +32,21 @@ public abstract class AbstractImageGenerationService implements IImageGeneration
         String size = imageContext.getSize();
         // 获取随机数种子
         Integer seed = imageContext.getSeed();
-        return doGenerateImage(chatModelVo, prompt, size, seed);
+        String imageUrl = doGenerateImage(chatModelVo, prompt, size, seed);
+
+        // 成功生成图片后触发 50 积分扣除
+        if (StringUtils.isNotEmpty(imageUrl) && pointsService != null) {
+            try {
+                Long userId = LoginHelper.getUserId();
+                if (userId != null) {
+                    String modelName = chatModelVo != null ? chatModelVo.getModelName() : null;
+                    pointsService.deductImagePoints(userId, modelName);
+                }
+            } catch (Exception e) {
+                log.error("AI生图扣除积分时发生异常: {}", e.getMessage(), e);
+            }
+        }
+        return imageUrl;
     }
 
     /**

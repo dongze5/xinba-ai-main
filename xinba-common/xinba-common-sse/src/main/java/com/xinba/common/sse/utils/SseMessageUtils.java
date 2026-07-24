@@ -146,6 +146,20 @@ public class SseMessageUtils {
     }
 
     /**
+     * 发送会话ID同步事件
+     *
+     * @param userId    用户ID
+     * @param sessionId 会话ID
+     */
+    public static void sendSessionId(Long userId, String sessionId) {
+        SseEventDto dto = SseEventDto.builder()
+            .event("session")
+            .content(sessionId)
+            .build();
+        sendEvent(userId, dto);
+    }
+
+    /**
      * 是否开启
      */
     public static Boolean isEnable() {

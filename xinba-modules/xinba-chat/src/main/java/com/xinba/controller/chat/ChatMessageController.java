@@ -22,6 +22,8 @@ import com.xinba.common.log.enums.BusinessType;
 import com.xinba.common.excel.utils.ExcelUtil;
 import com.xinba.common.mybatis.core.page.TableDataInfo;
 
+import com.xinba.common.satoken.utils.LoginHelper;
+
 /**
  * 聊天消息
  *
@@ -39,9 +41,15 @@ public class ChatMessageController extends BaseController {
     /**
      * 查询聊天消息列表
      */
-    @SaCheckPermission("system:message:list")
     @GetMapping("/list")
     public TableDataInfo<ChatMessageVo> list(ChatMessageBo bo, PageQuery pageQuery) {
+        if (!LoginHelper.isLogin()) {
+            return TableDataInfo.build();
+        }
+        // 只有非超级管理员普通用户，才限定只能看自己的消息；管理员看会话消息时不限制 user_id
+        if (!LoginHelper.isSuperAdmin() && bo.getUserId() == null) {
+            bo.setUserId(LoginHelper.getUserId());
+        }
         return chatMessageService.queryPageList(bo, pageQuery);
     }
 

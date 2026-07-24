@@ -1,6 +1,9 @@
 package com.xinba.service.chat.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
+import com.xinba.service.chat.IChatMessageService;
+import com.xinba.service.knowledge.IKnowledgeInfoService;
+import com.xinba.service.retrieval.KnowledgeRetrievalService;
 import dev.langchain4j.agentic.AgenticServices;
 import dev.langchain4j.agentic.supervisor.SupervisorAgent;
 import dev.langchain4j.agentic.supervisor.SupervisorResponseStrategy;
@@ -56,11 +59,12 @@ import com.xinba.factory.ChatServiceFactory;
 import com.xinba.mcp.service.core.ToolProviderFactory;
 import com.xinba.observability.*;
 import com.xinba.service.chat.AbstractChatService;
-import com.xinba.service.chat.IChatMessageService;
+import com.xinba.service.chat.IChatSessionService;
 import com.xinba.service.chat.impl.memory.PersistentChatMemoryStore;
-import com.xinba.service.knowledge.IKnowledgeInfoService;
-import com.xinba.service.retrieval.KnowledgeRetrievalService;
 import com.xinba.service.knowledge.retriever.CustomVectorRetriever;
+import com.xinba.domain.bo.chat.ChatSessionBo;
+import com.xinba.domain.vo.chat.ChatSessionVo;
+import com.xinba.system.service.ISysPointsService;
 import com.xinba.service.vector.VectorStoreService;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -102,9 +106,13 @@ public class ChatServiceFacade implements IChatService {
 
     private final IChatMessageService chatMessageService;
 
+    private final IChatSessionService chatSessionService;
+
     private final IWorkFlowStarterService workFlowStarterService;
 
     private final ToolProviderFactory toolProviderFactory;
+
+    private final ISysPointsService pointsService;
 
     /**
      * 内存实例缓存，避免同一会话重复创建
@@ -142,8 +150,24 @@ public class ChatServiceFacade implements IChatService {
         chatRequest.setChatModelVo(chatModelVo);
         chatRequest.setContextMessages(contextMessages);
 
+        // 自动校验并回填/创建有效 SessionId
+        Long sessionIdLong = getOrCreateSessionId(userId, chatRequest);
+
+        // 向前端客户端回传最新的 SessionId，以便临时会话同步
+        com.xinba.common.sse.utils.SseMessageUtils.sendSessionId(userId, String.valueOf(sessionIdLong));
+
         // 保存用户消息
-        chatMessageService.saveChatMessage(userId, chatRequest.getSessionId(), chatRequest.getContent(), RoleType.USER.getName(), chatRequest.getModel(), 0L);
+        chatMessageService.saveChatMessage(userId, sessionIdLong, chatRequest.getContent(), RoleType.USER.getName(), chatRequest.getModel(), 0L);
+
+        // 同步更新 chat_session 表的 session_content 字段为用户最新输入内容
+        try {
+            ChatSessionBo updateSessionBo = new ChatSessionBo();
+            updateSessionBo.setId(sessionIdLong);
+            updateSessionBo.setSessionContent(chatRequest.getContent());
+            chatSessionService.updateByBo(updateSessionBo);
+        } catch (Exception e) {
+            log.warn("更新会话 session_content 失败, sessionId={}", sessionIdLong, e);
+        }
 
         // 3. 处理特殊聊天模式（工作流、人机交互恢复、思考模式）
         SseEmitter sseEmitter = handleSpecialChatModes(chatRequest);
@@ -184,7 +208,7 @@ public class ChatServiceFacade implements IChatService {
                 ThreadContext.getCurrentUser(),
                 runner.getUuid(),
                 runner.getInputs(),
-                chatRequest.getSessionId()
+                chatRequest.getSessionId() != null ? Long.valueOf(chatRequest.getSessionId()) : null
             );
         }
 
@@ -216,7 +240,6 @@ public class ChatServiceFacade implements IChatService {
      * 处理思考模式
      *
      * @param chatRequest     聊天请求
-
      */
     private SseEmitter handleThinkingMode(ChatRequest chatRequest) {
         // 配置监督者模型
@@ -226,75 +249,100 @@ public class ChatServiceFacade implements IChatService {
             .modelName(chatRequest.getChatModelVo().getModelName())
             .build();
 
-        // Bing 搜索 MCP 客户端
-        McpTransport bingTransport = new StdioMcpTransport.Builder()
-            .command(List.of("C:\\Program Files\\nodejs\\npx.cmd", "-y", "bing-cn-mcp"))
-            .logEvents(true)
-            .build();
-
+        // 动态适配当前操作系统（Windows vs Mac/Linux）
+        String osName = System.getProperty("os.name").toLowerCase();
+        String npxCmd = osName.contains("win") ? "C:\\Program Files\\nodejs\\npx.cmd" : "npx";
         Long userId = chatRequest.getUserId();
-        McpClient bingMcpClient = new DefaultMcpClient.Builder()
-            .transport(bingTransport)
-            .listener(new MyMcpClientListener(userId))
-            .build();
-
-        // Playwright MCP 客户端 - 浏览器自动化工具
-        McpTransport playwrightTransport = new StdioMcpTransport.Builder()
-            .command(List.of("C:\\Program Files\\nodejs\\npx.cmd", "-y", "@playwright/mcp@latest"))
-            .logEvents(true)
-            .build();
-
-        McpClient playwrightMcpClient = new DefaultMcpClient.Builder()
-            .transport(playwrightTransport)
-            .listener(new MyMcpClientListener(userId))
-            .build();
-
-        // Filesystem MCP 客户端 - 文件管理工具
-        // 允许 AI 读取、写入、搜索文件（基于当前项目根目录）
         String userDir = System.getProperty("user.dir");
-        McpTransport filesystemTransport = new StdioMcpTransport.Builder()
-            .command(List.of("C:\\Program Files\\nodejs\\npx.cmd", "-y",
-                "@modelcontextprotocol/server-filesystem", userDir))
-            .logEvents(true)
 
-            .build();
+        List<McpClient> activeMcpClients = new ArrayList<>();
 
-        McpClient filesystemMcpClient = new DefaultMcpClient.Builder()
-            .transport(filesystemTransport)
-            .listener(new MyMcpClientListener(userId))
-            .build();
+        // 尝试构建 Playwright MCP 客户端（自动捕获异常）
+        try {
+            McpTransport playwrightTransport = new StdioMcpTransport.Builder()
+                .command(List.of(npxCmd, "-y", "@playwright/mcp@latest"))
+                .logEvents(true)
+                .build();
 
-        // 合并三个 MCP 客户端的工具
-        ToolProvider toolProvider = McpToolProvider.builder()
-            // bingMcpClient,
-            .mcpClients(List.of(playwrightMcpClient, filesystemMcpClient))
-            .build();
+            McpClient playwrightMcpClient = new DefaultMcpClient.Builder()
+                .transport(playwrightTransport)
+                .listener(new MyMcpClientListener(userId))
+                .build();
+            activeMcpClients.add(playwrightMcpClient);
+        } catch (Exception e) {
+            log.warn("构建 Playwright MCP 客户端失败，自动降级跳过: {}", e.getMessage());
+        }
+
+        // 尝试构建 Filesystem MCP 客户端（自动捕获异常）
+        try {
+            McpTransport filesystemTransport = new StdioMcpTransport.Builder()
+                .command(List.of(npxCmd, "-y", "@modelcontextprotocol/server-filesystem", userDir))
+                .logEvents(true)
+                .build();
+
+            McpClient filesystemMcpClient = new DefaultMcpClient.Builder()
+                .transport(filesystemTransport)
+                .listener(new MyMcpClientListener(userId))
+                .build();
+            activeMcpClients.add(filesystemMcpClient);
+        } catch (Exception e) {
+            log.warn("构建 Filesystem MCP 客户端失败，自动降级跳过: {}", e.getMessage());
+        }
+
+        // 组合可用 MCP 工具提供者
+        ToolProvider toolProvider = null;
+        if (!activeMcpClients.isEmpty()) {
+            toolProvider = McpToolProvider.builder()
+                .mcpClients(activeMcpClients)
+                .build();
+        }
 
         // ========== LangChain4j Skills 基本用法 ==========
         // 通过 SKILL.md 文件定义，LLM 按需通过 activate_skill 工具加载
         // 加载 Skills - 使用相对路径，基于项目根目录
         java.nio.file.Path skillsPath = java.nio.file.Path.of(userDir, "xinba-admin/src/main/resources/skills");
-        List<dev.langchain4j.skills.FileSystemSkill> skillsList = dev.langchain4j.skills.FileSystemSkillLoader
-            .loadSkills(skillsPath)
-            ;
 
-        ShellSkills skills = ShellSkills.from(skillsList);
+        // 自动过滤并清理 macOS 系统自动生成的 .DS_Store 干扰文件
+        try (java.util.stream.Stream<java.nio.file.Path> paths = java.nio.file.Files.walk(skillsPath)) {
+            paths.filter(p -> p.getFileName().toString().equals(".DS_Store"))
+                 .forEach(p -> { try { java.nio.file.Files.deleteIfExists(p); } catch (Exception ignored) {} });
+        } catch (Exception ignored) {}
 
-        // 构建子 Agent
-        WebSearchAgent searchAgent  = AgenticServices.agentBuilder(WebSearchAgent.class)
+        List<dev.langchain4j.skills.FileSystemSkill> skillsList = java.util.Collections.emptyList();
+        try {
+            skillsList = dev.langchain4j.skills.FileSystemSkillLoader.loadSkills(skillsPath);
+        } catch (Exception e) {
+            log.warn("加载 Skills 目录失败，已自动降级跳过: {}", e.getMessage());
+        }
+
+        // 收集所有可用的子 Agent 实例
+        List<Object> subAgentList = new ArrayList<>();
+
+        // 构建子 Agent 1: WebSearchAgent
+        var searchAgentBuilder = AgenticServices.agentBuilder(WebSearchAgent.class)
             .chatModel(plannerModel)
-            .toolProvider(toolProvider)
-            .listener(new MyAgentListener())
-            .build();
+            .listener(new MyAgentListener());
+        if (toolProvider != null) {
+            searchAgentBuilder.toolProvider(toolProvider);
+        }
+        WebSearchAgent searchAgent = searchAgentBuilder.build();
+        subAgentList.add(searchAgent);
 
-        // 构建子 Agent 2: SkillsAgent - 负责文档处理技能（docx、pdf、xlsx）
-        // 独立管理 Skills 工具
-        SkillsAgent skillsAgent = AgenticServices.agentBuilder(SkillsAgent.class)
-            .chatModel(plannerModel)
-            .systemMessage("You have access to the following skills:\n" + skills.formatAvailableSkills()
-                + "\nWhen the user's request relates to one of these skills, activate it first using the `activate_skill` tool before proceeding.")
-            .toolProvider(skills.toolProvider())
-            .build();
+        // 仅当 skillsList 非空时才初始化 ShellSkills 和 SkillsAgent；若为空则自动忽略，避免触发框架的 ensureNotEmpty 强校验
+        if (skillsList != null && !skillsList.isEmpty()) {
+            try {
+                ShellSkills skills = ShellSkills.from(skillsList);
+                SkillsAgent skillsAgent = AgenticServices.agentBuilder(SkillsAgent.class)
+                    .chatModel(plannerModel)
+                    .systemMessage("You have access to the following skills:\n" + skills.formatAvailableSkills()
+                        + "\nWhen the user's request relates to one of these skills, activate it first using the `activate_skill` tool before proceeding.")
+                    .toolProvider(skills.toolProvider())
+                    .build();
+                subAgentList.add(skillsAgent);
+            } catch (Exception e) {
+                log.warn("初始化 SkillsAgent 失败，已自动忽略: {}", e.getMessage());
+            }
+        }
 
         // 构建子 Agent 3: SqlAgent - 负责数据库查询
         SqlAgent sqlAgent = AgenticServices.agentBuilder(SqlAgent.class)
@@ -302,12 +350,14 @@ public class ChatServiceFacade implements IChatService {
             .tools(new QueryAllTablesTool(), new QueryTableSchemaTool(), new ExecuteSqlQueryTool())
             .listener(new MyAgentListener())
             .build();
+        subAgentList.add(sqlAgent);
 
         // 构建子 Agent 4: ChartGenerationAgent - 负责图表生成
         ChartGenerationAgent chartGenerationAgent = AgenticServices.agentBuilder(ChartGenerationAgent.class)
             .chatModel(plannerModel)
             .listener(new MyAgentListener())
             .build();
+        subAgentList.add(chartGenerationAgent);
 
         // 构建子 Agent 5: EchartsAgent - 负责数据可视化（结合 SQL 查询生成 Echarts 图表）
         EchartsAgent echartsAgent = AgenticServices.agentBuilder(EchartsAgent.class)
@@ -315,14 +365,12 @@ public class ChatServiceFacade implements IChatService {
             .tools(new QueryAllTablesTool(), new QueryTableSchemaTool(), new ExecuteSqlQueryTool())
             .listener(new MyAgentListener())
             .build();
+        subAgentList.add(echartsAgent);
 
-        // 构建监督者 Agent - 管理多个子 Agent
+        // 构建监督者 Agent - 动态传入可用的子 Agent 数组
         SupervisorAgent supervisor = AgenticServices.supervisorBuilder()
             .chatModel(plannerModel)
-            //.listener(new SupervisorStreamListener(null))
-            .subAgents(skillsAgent,searchAgent, sqlAgent, chartGenerationAgent, echartsAgent)
-            // 加入历史上下文 - 使用 ChatMemoryProvider 提供持久化的聊天内存
-            //.chatMemoryProvider(memoryId -> createChatMemory(chatRequest.getSessionId()))
+            .subAgents(subAgentList.toArray())
             .responseStrategy(SupervisorResponseStrategy.LAST)
             .build();
 
@@ -372,7 +420,8 @@ public class ChatServiceFacade implements IChatService {
         sseEmitterManager.connect(userId, tokenValue);
 
         // 保存用户消息
-        chatMessageService.saveChatMessage(userId, chatRequest.getSessionId(), chatRequest.getContent(), RoleType.USER.getName(), chatRequest.getModel(), 0L);
+        Long sessionIdLong = chatRequest.getSessionId() != null ? Long.valueOf(chatRequest.getSessionId()) : null;
+        chatMessageService.saveChatMessage(userId, sessionIdLong, chatRequest.getContent(), RoleType.USER.getName(), chatRequest.getModel(), 0L);
 
         // 6. 创建组合 handler：同时发送到 SSE 和外部 handler
         StreamingChatResponseHandler combinedHandler = createCombinedHandler(userId, tokenValue, externalHandler);
@@ -542,7 +591,15 @@ public class ChatServiceFacade implements IChatService {
                             totalTokens = Long.valueOf(completeResponse.tokenUsage().totalTokenCount());
                         }
                         // 保存助手回复消息 (传入实际 the totalTokens)
-                        chatMessageService.saveChatMessage(userId, chatRequest.getSessionId(), fullMessage, RoleType.ASSISTANT.getName(), chatRequest.getModel(), totalTokens);
+                        Long sessionIdLong = getOrCreateSessionId(userId, chatRequest);
+                        chatMessageService.saveChatMessage(userId, sessionIdLong, fullMessage, RoleType.ASSISTANT.getName(), chatRequest.getModel(), totalTokens);
+
+                        // 按 1 积分 = 200 Tokens 扣除用户积分
+                        if (totalTokens != null && totalTokens > 0) {
+                            String conversationId = sessionIdLong != null ? String.valueOf(sessionIdLong) : chatRequest.getSessionId();
+                            log.info("扣除积分: userId={}, tokens={}, model={}, sessionId={}", userId, totalTokens, chatRequest.getModel(), conversationId);
+                            pointsService.deductChatPoints(userId, totalTokens, chatRequest.getModel(), conversationId);
+                        }
                     }
 
                     // 关闭SSE连接
@@ -626,6 +683,46 @@ public class ChatServiceFacade implements IChatService {
                 }
             }
         };
+    }
+
+    /**
+     * 获取或自动创建/复用有效会话 ID
+     */
+    private Long getOrCreateSessionId(Long userId, ChatRequest chatRequest) {
+        String sessionIdStr = chatRequest.getSessionId();
+        // 1. 校验纯数字 ID，排除 null、空串及 local_ 等临时前缀
+        if (StringUtils.isNotBlank(sessionIdStr) && StringUtils.isNumeric(sessionIdStr)) {
+            try {
+                Long sid = Long.valueOf(sessionIdStr);
+                ChatSessionVo sessionVo = chatSessionService.queryById(sid);
+                if (sessionVo != null) {
+                    return sid;
+                }
+            } catch (Exception ignore) {}
+        }
+
+        // 2. 自动为该临时会话或新请求创建对应的 ChatSession 记录
+        try {
+            ChatSessionBo sessionBo = new ChatSessionBo();
+            sessionBo.setUserId(userId);
+            String content = chatRequest.getContent();
+            String title = StringUtils.isNotBlank(chatRequest.getSessionName())
+                    ? chatRequest.getSessionName()
+                    : (StringUtils.isNotBlank(content)
+                            ? (content.length() > 15 ? content.substring(0, 15) + "..." : content)
+                            : "新对话");
+            sessionBo.setSessionTitle(title);
+            Boolean ok = chatSessionService.insertByBo(sessionBo);
+            if (Boolean.TRUE.equals(ok) && sessionBo.getId() != null) {
+                Long newSessionId = sessionBo.getId();
+                chatRequest.setSessionId(String.valueOf(newSessionId));
+                log.info("用户 [{}] 请求缺失有效 SessionId，成功自动创建独立新会话 ID: {}", userId, newSessionId);
+                return newSessionId;
+            }
+        } catch (Exception e) {
+            log.error("自动创建会话记录失败: {}", e.getMessage(), e);
+        }
+        return null;
     }
 }
 

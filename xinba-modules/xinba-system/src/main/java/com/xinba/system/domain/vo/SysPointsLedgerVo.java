@@ -56,6 +56,26 @@ public class SysPointsLedgerVo implements Serializable {
     private String refOrderNo;
 
     /**
+     * 消费类型: chat=AI对话, image=AI生图
+     */
+    private String consumeType;
+
+    /**
+     * 消耗Tokens数(AI对话)
+     */
+    private Long tokens;
+
+    /**
+     * 使用的模型名称
+     */
+    private String modelName;
+
+    /**
+     * 会话ID（AI对话关联的会话）
+     */
+    private String conversationId;
+
+    /**
      * 创建时间
      */
     private Date createTime;

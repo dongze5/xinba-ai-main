@@ -36,6 +36,11 @@ public class ChatSessionBo extends BaseEntity {
     private String sessionTitle;
 
     /**
+     * 兼容前端字段：会话名称
+     */
+    private String sessionName;
+
+    /**
      * 会话内容
      */
     private String sessionContent;
