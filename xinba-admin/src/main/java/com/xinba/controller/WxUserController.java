@@ -8,6 +8,8 @@ import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.xinba.common.core.domain.R;
 import com.xinba.common.core.domain.model.LoginUser;
+import com.xinba.common.log.annotation.Log;
+import com.xinba.common.log.enums.BusinessType;
 import com.xinba.common.satoken.utils.LoginHelper;
 import com.xinba.system.domain.vo.SysOssVo;
 import com.xinba.system.domain.vo.SysUserVo;
@@ -125,6 +127,31 @@ public class WxUserController {
         Long userId = LoginHelper.getUserId();
         userService.updateUserPhone(userId, phoneNumber);
 
+        return R.ok();
+    }
+
+    /**
+     * 注销当前账号（用户主动注销，软删除 + 清理会话）
+     */
+    @Log(title = "用户账号", businessType = BusinessType.DELETE)
+    @DeleteMapping("/cancelAccount")
+    public R<Void> cancelAccount() {
+        StpUtil.checkLogin();
+        Long userId = LoginHelper.getUserId();
+        if (ObjectUtil.isNull(userId)) {
+            return R.fail("未登录");
+        }
+        // 防止超管误删
+        if (LoginHelper.isSuperAdmin(userId)) {
+            return R.fail("超级管理员账号不支持注销");
+        }
+        // 软删除用户：@TableLogic 写 del_flag=1，同时清用户-角色/用户-岗位关联
+        int rows = userService.deleteUserById(userId);
+        if (rows < 1) {
+            return R.fail("注销失败，请稍后再试");
+        }
+        // 清理当前会话
+        StpUtil.logout();
         return R.ok();
     }
 

@@ -247,4 +247,12 @@ public interface ISysUserService {
      **/
     SysUserVo selectUserByOpenId(String openId);
 
+    /**
+     * 该 openId 是否已存在被注销（软删）的用户
+     *
+     * @param openId 微信用户唯一标识
+     * @return true=已注销
+     */
+    boolean existsCancelledByOpenId(String openId);
+
 }

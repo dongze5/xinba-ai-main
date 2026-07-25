@@ -310,8 +310,14 @@ public class SysLoginService {
         String finalTenantId = tenantId;
         SysUserVo user = TenantHelper.dynamic(finalTenantId, () -> userService.selectUserByOpenId(openid));
         
-        // 3. 如果不存在，自动注册
+        // 3. 如果不存在，先判断是否已注销，再决定是否自动注册
         if (ObjectUtil.isNull(user)) {
+            // 已注销账号（del_flag 非 '0'）再次登录时，openid 仍对应一条软删记录，
+            // 此处查全量（含已删）以识别注销态，避免被当成新用户自动注册
+            boolean cancelled = TenantHelper.dynamic(finalTenantId, () -> userService.existsCancelledByOpenId(openid));
+            if (cancelled) {
+                throw new ServiceException("该账号已注销");
+            }
             user = TenantHelper.dynamic(finalTenantId, () -> {
                 // 查找“小程序用户”部门
                 SysDeptBo deptBo = new SysDeptBo();

@@ -135,4 +135,12 @@ public interface SysUserMapper extends BaseMapperPlus<SysUser, SysUserVo> {
      * @return 用户对象信息
      */
     SysUserVo selectUserByOpenId(String OpenId);
+
+    /**
+     * 统计该 openId 下是否已存在被软删（注销）的用户
+     *
+     * @param openId 微信用户唯一标识
+     * @return 命中数量
+     */
+    long countCancelledByOpenId(String openId);
 }

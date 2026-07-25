@@ -615,6 +615,11 @@ public class SysUserServiceImpl implements ISysUserService, UserService {
         return baseMapper.selectUserByOpenId(openId);
     }
 
+    @Override
+    public boolean existsCancelledByOpenId(String openId) {
+        return baseMapper.countCancelledByOpenId(openId) > 0;
+    }
+
     /**
      * 通过用户ID查询用户账户
      *
