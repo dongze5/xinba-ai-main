@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <parent>
+        <groupId>com.xinba</groupId>
+        <artifactId>xinba-modules</artifactId>
+        <version>${revision}</version>
+    </parent>
+    <modelVersion>4.0.0</modelVersion>
+    <artifactId>xinba-voice</artifactId>
+    <description>
+        声音模块 - 语音合成(TTS)与声音复刻(克隆)服务
+    </description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.xinba</groupId>
+            <artifactId>xinba-system</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.xinba</groupId>
+            <artifactId>xinba-common-web</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.xinba</groupId>
+            <artifactId>xinba-common-mybatis</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.xinba</groupId>
+            <artifactId>xinba-common-core</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>com.xinba</groupId>
+            <artifactId>xinba-common-oss</artifactId>
+        </dependency>
+
+        <!-- MySQL JDBC 驱动 -->
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+        </dependency>
+
+        <!-- HikariCP 数据库连接池 -->
+        <dependency>
+            <groupId>com.zaxxer</groupId>
+            <artifactId>HikariCP</artifactId>
+        </dependency>
+
+        <!-- 测试依赖 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+</project>

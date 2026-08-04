@@ -12,6 +12,7 @@
     <modules>
         <module>xinba-aiflow</module>
         <module>xinba-chat</module>
+        <module>xinba-voice</module>
         <module>xinba-generator</module>
         <module>xinba-system</module>
         <module>xinba-workflow</module>

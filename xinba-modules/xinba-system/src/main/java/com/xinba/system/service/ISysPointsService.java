@@ -103,6 +103,26 @@ public interface ISysPointsService {
     boolean deductImagePoints(Long userId, String modelName);
 
     /**
+     * 扣除语音合成积分（单价从系统配置 ai.voice.points.per.char 读取，积分 = 单价 × 字数，最少 1 积分）
+     *
+     * @param userId    用户ID
+     * @param charCount 合成文本字数
+     * @param voiceId   音色标识（平台 voice_type 或复刻 speaker_id）
+     * @param text      合成文本（仅用于流水标题摘要）
+     * @return 是否扣除成功（余额不足返回 false）
+     */
+    boolean deductVoicePoints(Long userId, int charCount, String voiceId, String text);
+
+    /**
+     * 扣除声音复刻积分（固定积分，从系统配置 ai.voice.clone.fixed.points 读取，默认 100）
+     *
+     * @param userId    用户ID
+     * @param speakerId 复刻音色 speaker_id
+     * @return 是否扣除成功（余额不足返回 false）
+     */
+    boolean deductVoiceClonePoints(Long userId, String speakerId);
+
+    /**
      * 管理员手动为用户充值积分（不走支付，直接入账并记录充值流水）。
      * 操作人由 MyBatis-Plus 自动填充到流水的 create_by 字段。
      *

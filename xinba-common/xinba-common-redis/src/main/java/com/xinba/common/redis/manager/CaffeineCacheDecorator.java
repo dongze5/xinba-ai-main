@@ -70,9 +70,8 @@ public class CaffeineCacheDecorator implements Cache {
     @Override
     public boolean evictIfPresent(Object key) {
         boolean b = cache.evictIfPresent(key);
-        if (b) {
-            CAFFEINE.invalidate(getUniqueKey(key));
-        }
+        // L1(Caffeine) 失效不依赖 L2(Redis) 是否删除成功，确保多级缓存同步失效
+        CAFFEINE.invalidate(getUniqueKey(key));
         return b;
     }
 

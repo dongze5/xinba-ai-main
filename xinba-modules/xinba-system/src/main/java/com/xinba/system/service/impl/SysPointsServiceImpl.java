@@ -337,6 +337,84 @@ public class SysPointsServiceImpl implements ISysPointsService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
+    public boolean deductVoicePoints(Long userId, int charCount, String voiceId, String text) {
+        if (userId == null || charCount <= 0) {
+            return true;
+        }
+        // 从系统配置读取：语音合成 ? 积分/字（默认 1），积分 = 单价 × 字数，最少 1 积分
+        String cfg = TenantHelper.ignore(() -> configService.selectConfigByKey("ai.voice.points.per.char"));
+        int pointsPerChar = StrUtil.isNotBlank(cfg) ? Integer.parseInt(cfg) : 1;
+        int points = Math.max(1, pointsPerChar * charCount);
+
+        // 原子扣减
+        int rows = DataPermissionHelper.ignore(() -> sysUserMapper.update(null, Wrappers.<SysUser>lambdaUpdate()
+            .eq(SysUser::getUserId, userId)
+            .ge(SysUser::getPoints, points)
+            .setSql("points = points - " + points)));
+        if (rows == 0) {
+            log.warn("用户 [{}] 积分余额不足，无法扣除语音合成 {} 积分 ({} 字)", userId, points, charCount);
+            return false;
+        }
+        SysUser user = DataPermissionHelper.ignore(() -> sysUserMapper.selectById(userId));
+        long balance = user != null && user.getPoints() != null ? user.getPoints() : 0L;
+
+        SysPointsLedger ledger = new SysPointsLedger();
+        ledger.setLedgerId(IdUtil.getSnowflakeNextId());
+        ledger.setUserId(userId);
+        ledger.setType("consume");
+        ledger.setPoints(-points);
+        ledger.setBalance(balance);
+        ledger.setTitle("语音合成消耗（" + charCount + "字）");
+        ledger.setConsumeType("voice");
+        ledger.setModelName(voiceId);
+        ledgerMapper.insert(ledger);
+
+        log.info("用户 [{}] 语音合成成功扣除 {} 积分 ({} 字, 音色 {})", userId, points, charCount, voiceId);
+        return true;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean deductVoiceClonePoints(Long userId, String speakerId) {
+        if (userId == null) {
+            return true;
+        }
+        // 从系统配置读取：声音复刻固定 ? 积分/次（默认 100）
+        String cfg = TenantHelper.ignore(() -> configService.selectConfigByKey("ai.voice.clone.fixed.points"));
+        int points = StrUtil.isNotBlank(cfg) ? Integer.parseInt(cfg) : 100;
+        if (points <= 0) {
+            return true;
+        }
+
+        // 原子扣减
+        int rows = DataPermissionHelper.ignore(() -> sysUserMapper.update(null, Wrappers.<SysUser>lambdaUpdate()
+            .eq(SysUser::getUserId, userId)
+            .ge(SysUser::getPoints, points)
+            .setSql("points = points - " + points)));
+        if (rows == 0) {
+            log.warn("用户 [{}] 积分余额不足，无法扣除声音复刻 {} 积分 (speakerId={})", userId, points, speakerId);
+            return false;
+        }
+        SysUser user = DataPermissionHelper.ignore(() -> sysUserMapper.selectById(userId));
+        long balance = user != null && user.getPoints() != null ? user.getPoints() : 0L;
+
+        SysPointsLedger ledger = new SysPointsLedger();
+        ledger.setLedgerId(IdUtil.getSnowflakeNextId());
+        ledger.setUserId(userId);
+        ledger.setType("consume");
+        ledger.setPoints(-points);
+        ledger.setBalance(balance);
+        ledger.setTitle("声音复刻消耗");
+        ledger.setConsumeType("voice_clone");
+        ledger.setModelName(speakerId);
+        ledgerMapper.insert(ledger);
+
+        log.info("用户 [{}] 声音复刻成功扣除 {} 积分 (speakerId={})", userId, points, speakerId);
+        return true;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
     public void adminRecharge(Long userId, int points, String remark) {
         SysUser target = sysUserMapper.selectById(userId);
         if (target == null) {

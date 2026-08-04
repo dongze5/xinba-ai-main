@@ -389,6 +389,13 @@
                 <version>${revision}</version>
             </dependency>
 
+            <!-- 语音处理模块 -->
+            <dependency>
+                <groupId>com.xinba</groupId>
+                <artifactId>xinba-voice</artifactId>
+                <version>${revision}</version>
+            </dependency>
+
             <!-- Jackson XML -->
             <dependency>
                 <groupId>com.fasterxml.jackson.dataformat</groupId>

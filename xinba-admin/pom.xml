@@ -81,6 +81,11 @@
             <artifactId>xinba-chat</artifactId>
         </dependency>
 
+        <dependency>
+            <groupId>com.xinba</groupId>
+            <artifactId>xinba-voice</artifactId>
+        </dependency>
+
         <!--  工作流模块  -->
         <dependency>
             <groupId>com.xinba</groupId>
