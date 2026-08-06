@@ -269,24 +269,30 @@ public class SysPointsServiceImpl implements ISysPointsService {
         int points = (int) Math.max(1, Math.ceil((double) totalTokens / tokensPerPoint));
         log.info("AI对话计费: cfg={}, tokensPerPoint={}, totalTokens={}, points={}", cfg, tokensPerPoint, totalTokens, points);
 
-        // 原子扣减
-        int rows = DataPermissionHelper.ignore(() -> sysUserMapper.update(null, Wrappers.<SysUser>lambdaUpdate()
-            .eq(SysUser::getUserId, userId)
-            .ge(SysUser::getPoints, points)
-            .setSql("points = points - " + points)));
-        if (rows == 0) {
-            log.warn("用户 [{}] 积分余额不足，无法扣除 AI 对话 {} 积分 (对应 {} Tokens)", userId, points, totalTokens);
-            return false;
-        }
+        // 先查询当前余额，确定实际可扣积分（余额不足时直接扣到 0，不放过任何应扣积分）
         SysUser user = DataPermissionHelper.ignore(() -> sysUserMapper.selectById(userId));
         long balance = user != null && user.getPoints() != null ? user.getPoints() : 0L;
+        int actualPoints = (int) Math.min(balance, points);
+
+        if (actualPoints <= 0) {
+            log.warn("用户 [{}] 积分余额为 0，AI 对话 {} 积分 (对应 {} Tokens) 无法扣除", userId, points, totalTokens);
+            return false;
+        }
+
+        // 原子扣减：余额不足时用 GREATEST 兜底直接扣到 0 积分，绝不扣成负数
+        DataPermissionHelper.ignore(() -> sysUserMapper.update(null, Wrappers.<SysUser>lambdaUpdate()
+            .eq(SysUser::getUserId, userId)
+            .gt(SysUser::getPoints, 0)
+            .setSql("points = GREATEST(points - " + points + ", 0)")));
+
+        long afterBalance = Math.max(0L, balance - actualPoints);
 
         SysPointsLedger ledger = new SysPointsLedger();
         ledger.setLedgerId(IdUtil.getSnowflakeNextId());
         ledger.setUserId(userId);
         ledger.setType("consume");
-        ledger.setPoints(-points);
-        ledger.setBalance(balance);
+        ledger.setPoints(-actualPoints);
+        ledger.setBalance(afterBalance);
         ledger.setTitle("对话消耗");
         ledger.setConsumeType("chat");
         ledger.setTokens(totalTokens);
@@ -294,7 +300,11 @@ public class SysPointsServiceImpl implements ISysPointsService {
         ledger.setConversationId(conversationId);
         ledgerMapper.insert(ledger);
 
-        log.info("用户 [{}] AI对话成功扣除 {} 积分 (对应 {} Tokens)", userId, points, totalTokens);
+        if (actualPoints < points) {
+            log.info("用户 [{}] AI对话余额不足，扣除剩余 {} 积分并扣至 0 (应扣 {}，对应 {} Tokens)", userId, actualPoints, points, totalTokens);
+        } else {
+            log.info("用户 [{}] AI对话成功扣除 {} 积分 (对应 {} Tokens)", userId, points, totalTokens);
+        }
         return true;
     }
 

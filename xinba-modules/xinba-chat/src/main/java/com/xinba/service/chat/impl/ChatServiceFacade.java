@@ -61,6 +61,7 @@ import com.xinba.observability.*;
 import com.xinba.service.chat.AbstractChatService;
 import com.xinba.service.chat.IChatSessionService;
 import com.xinba.service.chat.impl.memory.PersistentChatMemoryStore;
+import com.xinba.service.chat.impl.provider.DifyStreamingChatModel;
 import com.xinba.service.knowledge.retriever.CustomVectorRetriever;
 import com.xinba.domain.bo.chat.ChatSessionBo;
 import com.xinba.domain.vo.chat.ChatSessionVo;
@@ -72,6 +73,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -120,6 +122,18 @@ public class ChatServiceFacade implements IChatService {
      */
     private static final Map<Object, MessageWindowChatMemory> memoryCache = new ConcurrentHashMap<>();
 
+    /**
+     * 当前活跃的 Dify 流式任务（userId → 模型实例），供 /chat/stop 主动取消实现「真停止」
+     */
+    private static final Map<Long, DifyStreamingChatModel> activeDifyModels = new ConcurrentHashMap<>();
+
+    /**
+     * 停止信号：用户已调用 /chat/stop 但对应流式任务尚未注册（前端"发送后立即返回"时 stop 请求可能先于 sseChat 注册到达），
+     * 记录 userId → 时间戳，等 sseChat 注册时消费；仅 3 秒内的信号有效（过期的陈旧信号忽略，
+     * 避免"超时失败/流已结束"场景下 stop 残留信号误伤用户下一次正常消息）
+     */
+    private static final Map<Long, Long> STOP_REQUESTED = new ConcurrentHashMap<>();
+
 
 
     /**
@@ -134,6 +148,16 @@ public class ChatServiceFacade implements IChatService {
         Long userId = LoginHelper.getUserId();
         String tokenValue = StpUtil.getTokenValue();
         SseEmitter emitter = sseEmitterManager.connect(userId, tokenValue);
+
+        // 余额前置校验：积分余额为 0 时禁止发起聊天（扣费在回复完成后才执行，若不禁聊 0 积分用户可无限白嫖）。
+        // 每轮对话至少扣 1 积分，故余额 > 0 即允许
+        if (pointsService.getBalance(userId) <= 0) {
+            log.warn("用户 {} 积分余额为 0，禁止发起聊天", userId);
+            SseMessageUtils.sendError(userId, "积分余额不足，请先充值后再聊天");
+            SseMessageUtils.sendDone(userId);
+            SseMessageUtils.completeConnection(userId, tokenValue);
+            return emitter;
+        }
 
         // 1. 根据模型名称查询完整配置
         ChatModelVo chatModelVo = chatModelService.selectModelByName(chatRequest.getModel());
@@ -185,8 +209,59 @@ public class ChatServiceFacade implements IChatService {
 
         // 5. 发起对话
         StreamingChatModel streamingChatModel = chatService.buildStreamingChatModel(chatModelVo, chatRequest);
-        streamingChatModel.chat(contextMessages, handler);
+        // [停止排查] 打印模型实际类型，确认 instanceof DifyStreamingChatModel 分支是否命中
+        log.info("[停止排查] 流式模型实际类型: {}, userId: {}", streamingChatModel.getClass().getName(), userId);
+
+        // 前端断开连接时取消 Dify 流式任务：前端 abort 只断开了 HTTP 连接，后端 Dify 流仍会跑完并保存完整回复（"假停止"）。
+        // SSE 断开感知不可靠（流太快时后端在感知前已 send 完），故同时注册到活跃表，由 /chat/stop 主动中断（可靠）。
+        if (streamingChatModel instanceof DifyStreamingChatModel difyStreamingChatModel) {
+            emitter.onCompletion(() -> difyStreamingChatModel.cancel());
+            emitter.onTimeout(() -> difyStreamingChatModel.cancel());
+            emitter.onError(e -> difyStreamingChatModel.cancel());
+            // 消费停止信号：用户在本请求注册前已调用 /chat/stop（发送后立即返回）→ 直接跳过本次生成，
+            // 不发起 Dify 请求、不保存 AI 回复、不扣积分；仅 3 秒内的信号有效（过期的陈旧信号忽略，
+            // 避免"超时失败/流已结束"场景的 stop 残留误伤用户下一次正常消息）
+            Long stopRequestedAt = STOP_REQUESTED.remove(userId);
+            if (stopRequestedAt != null && System.currentTimeMillis() - stopRequestedAt <= 3000) {
+                log.info("用户 {} 在流注册前已请求停止，跳过本次生成", userId);
+                emitter.complete();
+                return emitter;
+            }
+            // 注册当前活跃的 Dify 流，供 stopCurrentChat() 主动取消（幂等，与 emitter 回调并存）
+            log.info("[停止排查] 注册活跃 Dify 流, userId: {}", userId);
+            activeDifyModels.put(userId, difyStreamingChatModel);
+            try {
+                streamingChatModel.chat(contextMessages, handler);
+            } finally {
+                log.info("[停止排查] 移除活跃 Dify 流, userId: {}", userId);
+                activeDifyModels.remove(userId);
+            }
+        } else {
+            log.info("[停止排查] 模型不是 DifyStreamingChatModel，走普通 chat");
+            streamingChatModel.chat(contextMessages, handler);
+        }
         return emitter;
+    }
+
+    /**
+     * 主动停止当前用户的流式生成（由 /chat/stop 接口调用）。
+     * 前端 abort 只断开了 HTTP 连接，后端 Dify 流仍会跑完并保存/扣积分；
+     * 此方法立即关闭活跃的 Dify 连接，使流中断、不再保存与扣积分（真正的停止）。
+     */
+    public void stopCurrentChat() {
+        Long userId = LoginHelper.getUserId();
+        log.info("[停止排查] stop 请求 userId: {}", userId);
+        DifyStreamingChatModel model = activeDifyModels.remove(userId);
+        if (model != null) {
+            log.info("用户 {} 主动停止聊天，已取消 Dify 流式任务", userId);
+            model.cancel();
+        } else {
+            // 流式任务可能尚未注册（前端"发送后立即返回"时 /chat/stop 抢先到达），
+            // 记录停止信号（带时间戳），sseChat 注册时消费它并直接跳过本次生成；
+            // 若 3 秒内未被消费（说明流已结束/超时失败等），自动过期不影响后续消息
+            STOP_REQUESTED.put(userId, System.currentTimeMillis());
+            log.warn("用户 {} 主动停止聊天，流式任务尚未注册，已记录停止信号等待消费", userId);
+        }
     }
 
     /**
