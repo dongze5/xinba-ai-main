@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -45,6 +46,59 @@ public class DifyStreamingChatModel implements StreamingChatModel {
     private volatile String currentTaskId;
     // 已取消标记：停止后忽略后续事件、不保存不扣积分（Dify 停止后可能仍会发 message_end）
     private volatile boolean cancelled;
+    // 停止请求标记：cancel() 被调用过（无论是否真正中断），用于区分"停止后流跑完"与"正常结束"
+    private volatile boolean stopRequested;
+    // 已收到内容标记：停止时若已有输出（taskId 已取到），走真停+补偿扣费；
+    // 若还没收到任何内容，Dify 服务端停不掉，让流跑完照常保存与扣费
+    private volatile boolean receivedContent;
+    // 流结束回调：流真正结束时（onMessageEnd/onError/onException/cancel）通知外层摘除活跃流注册。
+    // chat() 是异步返回的，外层若在 chat() 返回后立刻摘除，会让 /chat/stop 在生成期间永远找不到活跃流
+    private volatile Runnable finishCallback;
+    private final AtomicBoolean finished = new AtomicBoolean(false);
+    // chat() 传入的响应处理器，供 cancel() 停止时即时保存已生成内容（不依赖 Dify 事件回调）
+    private volatile StreamingChatResponseHandler responseHandler;
+    // 停止时部分内容已保存标记：cancel() 与 onMessageEnd/onError/onException 可能都触发，只保存一次
+    private final AtomicBoolean partialSaved = new AtomicBoolean(false);
+    // 已生成内容累积器（实例字段：cancel() 停止时需读取）
+    private volatile StringBuilder fullAnswerBuilder = new StringBuilder();
+    // 停止后扣费回调：由业务层设置，按 workflow_finished 带回的真实 token 扣费（拿不到才走补偿 5）
+    private volatile Consumer<Long> chargeCallback;
+    // 停止后扣费防重：多个终止回调可能都触发，只扣一次
+    private final AtomicBoolean charged = new AtomicBoolean(false);
+
+    public void onCharge(Consumer<Long> callback) {
+        this.chargeCallback = callback;
+    }
+
+    public boolean isCancelled() {
+        return cancelled;
+    }
+
+    public boolean isStopRequested() {
+        return stopRequested;
+    }
+
+    public boolean hasReceivedContent() {
+        return receivedContent;
+    }
+
+    public void onFinished(Runnable callback) {
+        this.finishCallback = callback;
+        if (finished.get()) {
+            callback.run();
+        }
+    }
+
+    private void notifyFinished() {
+        if (finished.compareAndSet(false, true)) {
+            Runnable cb = this.finishCallback;
+            if (cb != null) {
+                try {
+                    cb.run();
+                } catch (Exception ignore) {}
+            }
+        }
+    }
 
     public DifyStreamingChatModel(String apiHost, String apiKey, String conversationId, Long userId, Consumer<String> onConversationIdReceived) {
         this.apiHost = apiHost;
@@ -62,13 +116,30 @@ public class DifyStreamingChatModel implements StreamingChatModel {
      * 3) 置 cancelled 标记，后续事件（含 message_end）不再保存/扣积分。
      */
     public void cancel() {
-        this.cancelled = true;
+        this.stopRequested = true;
+        if (receivedContent) {
+            this.cancelled = true;
+            // 立即保存已生成的部分内容：Dify 收到 stop 后可能直接关流（不发 message_end/error），
+            // 依赖事件回调保存不可靠，必须在 cancel() 时点保存
+            String partial = fullAnswerBuilder.toString();
+            if (!partial.isEmpty() && partialSaved.compareAndSet(false, true) && responseHandler != null) {
+                try {
+                    log.info("[Dify大模型-SDK] 停止时保存已生成的部分内容, 长度: {}", partial.length());
+                    responseHandler.onCompleteResponse(dev.langchain4j.model.chat.response.ChatResponse.builder()
+                        .aiMessage(dev.langchain4j.data.message.AiMessage.from(partial))
+                        .build());
+                } catch (Exception e) {
+                    log.warn("[Dify大模型-SDK] 停止时保存部分内容失败: {}", e.getMessage());
+                }
+            }
+        }
         DifyChatflowClient client = this.activeChatClient;
         if (client == null) {
+            notifyFinished();
             return;
         }
         String taskId = this.currentTaskId;
-        if (taskId != null && !taskId.isEmpty()) {
+        if (receivedContent && taskId != null && !taskId.isEmpty()) {
             try {
                 log.info("[Dify大模型-SDK] 调用 Dify stop 接口停止生成, taskId: {}", taskId);
                 client.stopChatMessage(taskId, "user_" + (userId != null ? userId : "guest"));
@@ -79,6 +150,7 @@ public class DifyStreamingChatModel implements StreamingChatModel {
         try {
             client.close();
         } catch (Exception ignore) {}
+        notifyFinished();
     }
 
     @Override
@@ -93,6 +165,7 @@ public class DifyStreamingChatModel implements StreamingChatModel {
 
     @Override
     public void chat(List<ChatMessage> messages, StreamingChatResponseHandler handler) {
+        this.responseHandler = handler;
         // 1. 提取上下文消息列表中的最后一条用户提问消息
         String query = "你好"; // 默认提问
         if (messages != null && !messages.isEmpty()) {
@@ -142,10 +215,11 @@ public class DifyStreamingChatModel implements StreamingChatModel {
         DifyChatflowClient chatClient = DifyClientFactory.createChatWorkflowClient(baseUrl, apiKey, customClient);
         // 暴露当前活跃连接，供外部（前端断开连接时）调用 cancel() 中断流式任务
         this.activeChatClient = chatClient;
-        // 每次请求重置停止状态与 taskId
-        this.cancelled = false;
+        // 注意：不能重置 cancelled —— 若 cancel() 在 chat() 之前已置位（注册到活跃表后、流启动前的竞态），
+        // 重置会让已发起的停止失效；每个模型实例单次使用，构造时即为 false
         this.currentTaskId = null;
-        StringBuilder fullAnswerBuilder = new StringBuilder();
+        // 单次使用防残留：清空已生成内容累积器
+        this.fullAnswerBuilder.setLength(0);
         // 工作流完成事件携带的 token 消耗（工作流应用的 message_end.metadata.usage 通常为空，用它兜底扣积分）
         java.util.concurrent.atomic.AtomicInteger workflowTotalTokens = new java.util.concurrent.atomic.AtomicInteger(0);
         // 记录本会话已推送的图片 URL，Dify 可能对同一文件重复下发 message_file 事件，
@@ -160,6 +234,28 @@ public class DifyStreamingChatModel implements StreamingChatModel {
                     } catch (Exception ignore) {}
                 }
 
+                // 用户停止后流结束（无论 message_end/error/exception），保存已生成的部分内容
+                private void savePartialOnStop() {
+                    String partialAnswer = fullAnswerBuilder.toString();
+                    if (!partialAnswer.isEmpty() && partialSaved.compareAndSet(false, true)) {
+                        try {
+                            handler.onCompleteResponse(dev.langchain4j.model.chat.response.ChatResponse.builder()
+                                .aiMessage(dev.langchain4j.data.message.AiMessage.from(partialAnswer))
+                                .build());
+                        } catch (Exception e) {
+                            log.warn("[Dify大模型-SDK] 停止时保存部分内容失败: {}", e.getMessage());
+                        }
+                    }
+                }
+
+                // 停止后扣费：优先用 workflow_finished 带回的真实 token，拿不到才补偿 5（防重只扣一次）
+                private void chargeOnStop() {
+                    if (charged.compareAndSet(false, true) && chargeCallback != null) {
+                        long total = workflowTotalTokens.get();
+                        chargeCallback.accept(total > 0 ? total : null);
+                    }
+                }
+
                 @Override
                 public void onMessage(MessageEvent event) {
                     // 已停止：不再转发任何内容
@@ -170,6 +266,7 @@ public class DifyStreamingChatModel implements StreamingChatModel {
                     }
                     String answer = event.getAnswer();
                     if (answer != null && !answer.isEmpty()) {
+                        receivedContent = true;
                         log.info("[Dify流式吐字计时] 收到 token 片段 (message): {}, 毫秒时间戳: {}", answer, System.currentTimeMillis());
                         fullAnswerBuilder.append(answer);
                         handler.onPartialResponse(answer);
@@ -185,6 +282,7 @@ public class DifyStreamingChatModel implements StreamingChatModel {
                     }
                     String answer = event.getAnswer();
                     if (answer != null && !answer.isEmpty()) {
+                        receivedContent = true;
                         log.info("[Dify流式吐字计时] 收到 token 片段 (agent_message): {}, 毫秒时间戳: {}", answer, System.currentTimeMillis());
                         fullAnswerBuilder.append(answer);
                         handler.onPartialResponse(answer);
@@ -200,6 +298,7 @@ public class DifyStreamingChatModel implements StreamingChatModel {
                     }
                     String thought = event.getThought();
                     if (thought != null && !thought.isEmpty()) {
+                        receivedContent = true;
                         log.info("[Dify流式思考计时] 收到 token 片段 (agent_thought): {}, 毫秒时间戳: {}", thought, System.currentTimeMillis());
                         // 专门发送推理/思考内容事件到前端，使其一字字流式在“思考中”折叠框中吐出，且不污染最终的回答正文
                         SseMessageUtils.sendReasoning(userId, thought);
@@ -228,16 +327,20 @@ public class DifyStreamingChatModel implements StreamingChatModel {
                         return;
                     }
                     log.info("[Dify大模型-SDK] 收到图片文件事件: type={}, url={}", type, url);
+                    receivedContent = true;
                     // 以 markdown 图片语法作为增量推送，复用既有文本流式通道，前端 marked + mp-html 实时渲染图片
                     handler.onPartialResponse("\n\n![图片](" + url + ")\n");
                 }
 
                 @Override
                 public void onMessageEnd(MessageEndEvent event) {
-                    // 已被用户停止：即使 Dify 仍发来 message_end，也不保存、不扣积分
+                    // 已被用户停止：保存已生成的部分内容（token 统计不可得，扣费由 workflow_finished 的真实 token 决定）
                     if (cancelled) {
-                        log.info("[Dify大模型-SDK] 流已被停止，跳过保存与扣积分");
+                        log.info("[Dify大模型-SDK] 流已被停止，保存已生成的部分内容");
+                        savePartialOnStop();
+                        chargeOnStop();
                         closeClient();
+                        notifyFinished();
                         return;
                     }
                     String newConversationId = event.getConversationId();
@@ -279,6 +382,7 @@ public class DifyStreamingChatModel implements StreamingChatModel {
                         // 无论业务层保存是否异常，都必须关闭 Dify 连接，
                         // 否则 OkHttp 连接残留会让 Dify 服务端误以为流仍在继续，持续下发事件（前端表现为循环打印）
                         closeClient();
+                        notifyFinished();
                     }
                 }
 
@@ -290,20 +394,39 @@ public class DifyStreamingChatModel implements StreamingChatModel {
                         workflowTotalTokens.set(event.getData().getTotalTokens());
                         log.info("[Dify大模型-SDK] 工作流完成，totalTokens: {}", workflowTotalTokens.get());
                     }
+                    // 停止场景：workflow_finished 是终止事件，之后 SDK 不再发 message_end/error，
+                    // 已生成内容在此保存（cancel() 已保存过则由 partialSaved 防重跳过），
+                    // 并用其带回的真实 token 扣费（514 场景在此生效）
+                    if (cancelled) {
+                        savePartialOnStop();
+                        chargeOnStop();
+                    }
                 }
 
                 @Override
                 public void onError(ErrorEvent event) {
                     log.error("[Dify大模型-SDK] 收到 Dify 平台返回的流错误事件: {}", event.getMessage());
-                    handler.onError(new RuntimeException("Dify SDK 运行报错: " + event.getMessage()));
+                    if (cancelled) {
+                        savePartialOnStop();
+                        chargeOnStop();
+                    } else {
+                        handler.onError(new RuntimeException("Dify SDK 运行报错: " + event.getMessage()));
+                    }
                     closeClient();
+                    notifyFinished();
                 }
 
                 @Override
                 public void onException(Throwable e) {
                     log.error("[Dify大模型-SDK] 流式传输发生异常", e);
-                    handler.onError(e);
+                    if (cancelled) {
+                        savePartialOnStop();
+                        chargeOnStop();
+                    } else {
+                        handler.onError(e);
+                    }
                     closeClient();
+                    notifyFinished();
                 }
             });
         } catch (Exception e) {

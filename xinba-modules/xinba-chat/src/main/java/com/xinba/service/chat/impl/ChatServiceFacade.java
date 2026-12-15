@@ -76,6 +76,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 聊天服务门面层
@@ -129,10 +130,16 @@ public class ChatServiceFacade implements IChatService {
 
     /**
      * 停止信号：用户已调用 /chat/stop 但对应流式任务尚未注册（前端"发送后立即返回"时 stop 请求可能先于 sseChat 注册到达），
-     * 记录 userId → 时间戳，等 sseChat 注册时消费；仅 3 秒内的信号有效（过期的陈旧信号忽略，
-     * 避免"超时失败/流已结束"场景下 stop 残留信号误伤用户下一次正常消息）
+     * 记录 userId → 时间戳，等 sseChat 注册时消费；仅 3 秒内的信号有效（过期的陈旧信号忽略）
      */
     private static final Map<Long, Long> STOP_REQUESTED = new ConcurrentHashMap<>();
+
+    /**
+     * 发送进行中标记：sseChat 入口置位、流注册后清除。
+     * stopCurrentChat 仅在该标记存在时才写入停止信号，
+     * 避免针对"已结束/已取消流"的冗余 stop 留下信号误杀下一条消息
+     */
+    private static final Map<Long, Boolean> SEND_IN_FLIGHT = new ConcurrentHashMap<>();
 
 
 
@@ -143,21 +150,40 @@ public class ChatServiceFacade implements IChatService {
      * @return SseEmitter
      */
     public SseEmitter sseChat(ChatRequest chatRequest) {
+        Long userId = LoginHelper.getUserId();
+        SEND_IN_FLIGHT.put(userId, Boolean.TRUE);
+        try {
+            return doSseChat(chatRequest, userId);
+        } catch (Exception e) {
+            // 兜底：聊天流程异常（模型不存在/路由失败等）也保存对话（用户消息+错误回复）入库并通知前端，避免 500 裸奔
+            log.error("聊天流程异常, userId={}, model={}", userId, chatRequest.getModel(), e);
+            try {
+                // sessionId 已回填说明用户消息已保存；未回填（异常发生在会话创建前）则先补存用户消息
+                boolean userSaved = chatRequest.getSessionId() != null;
+                Long sid = getOrCreateSessionId(userId, chatRequest);
+                if (!userSaved) {
+                    chatMessageService.saveChatMessage(userId, sid, chatRequest.getContent(), RoleType.USER.getName(), chatRequest.getModel(), 0L);
+                }
+                String errMsg = e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage() : "请求失败，请稍后重试";
+                chatMessageService.saveChatMessage(userId, sid, errMsg, RoleType.ASSISTANT.getName(), chatRequest.getModel(), 0L);
+                SseMessageUtils.sendError(userId, errMsg);
+                SseMessageUtils.sendDone(userId);
+                SseMessageUtils.completeConnection(userId, StpUtil.getTokenValue());
+            } catch (Exception ignore) {}
+            SseEmitter emitter = new SseEmitter(86400000L);
+            emitter.complete();
+            return emitter;
+        } finally {
+            SEND_IN_FLIGHT.remove(userId);
+            STOP_REQUESTED.remove(userId);
+        }
+    }
+
+    private SseEmitter doSseChat(ChatRequest chatRequest, Long userId) {
 
         // 4. 具体的服务实现
-        Long userId = LoginHelper.getUserId();
         String tokenValue = StpUtil.getTokenValue();
         SseEmitter emitter = sseEmitterManager.connect(userId, tokenValue);
-
-        // 余额前置校验：积分余额为 0 时禁止发起聊天（扣费在回复完成后才执行，若不禁聊 0 积分用户可无限白嫖）。
-        // 每轮对话至少扣 1 积分，故余额 > 0 即允许
-        if (pointsService.getBalance(userId) <= 0) {
-            log.warn("用户 {} 积分余额为 0，禁止发起聊天", userId);
-            SseMessageUtils.sendError(userId, "积分余额不足，请先充值后再聊天");
-            SseMessageUtils.sendDone(userId);
-            SseMessageUtils.completeConnection(userId, tokenValue);
-            return emitter;
-        }
 
         // 1. 根据模型名称查询完整配置
         ChatModelVo chatModelVo = chatModelService.selectModelByName(chatRequest.getModel());
@@ -191,6 +217,18 @@ public class ChatServiceFacade implements IChatService {
             chatSessionService.updateByBo(updateSessionBo);
         } catch (Exception e) {
             log.warn("更新会话 session_content 失败, sessionId={}", sessionIdLong, e);
+        }
+
+        // 余额校验：积分余额为 0 时禁止发起聊天（扣费在回复完成后才执行，若不禁聊 0 积分用户可无限白嫖）。
+        // 置于用户消息保存之后，确保报错对话（用户消息 + 错误回复）完整入库
+        if (pointsService.getBalance(userId) <= 0) {
+            log.warn("用户 {} 积分余额为 0，禁止发起聊天", userId);
+            String errMsg = "积分余额不足，请先充值后再聊天";
+            chatMessageService.saveChatMessage(userId, sessionIdLong, errMsg, RoleType.ASSISTANT.getName(), chatRequest.getModel(), 0L);
+            SseMessageUtils.sendError(userId, errMsg);
+            SseMessageUtils.sendDone(userId);
+            SseMessageUtils.completeConnection(userId, tokenValue);
+            return emitter;
         }
 
         // 3. 处理特殊聊天模式（工作流、人机交互恢复、思考模式）
@@ -230,14 +268,35 @@ public class ChatServiceFacade implements IChatService {
             // 注册当前活跃的 Dify 流，供 stopCurrentChat() 主动取消（幂等，与 emitter 回调并存）
             log.info("[停止排查] 注册活跃 Dify 流, userId: {}", userId);
             activeDifyModels.put(userId, difyStreamingChatModel);
+            SEND_IN_FLIGHT.remove(userId);
+            // chat() 异步返回（流在后台 OkHttp 线程跑），活跃流注册须存活到流真正结束
+            // （onMessageEnd/onError/onException/cancel），由模型终止回调摘除，
+            // 否则生成期间 /chat/stop 找不到活跃流，停止永远无效
+            difyStreamingChatModel.onFinished(() -> {
+                log.info("[停止排查] Dify 流结束回调摘除活跃流, userId: {}", userId);
+                activeDifyModels.remove(userId, difyStreamingChatModel);
+            });
+            // 停止后扣费：优先用 workflow_finished 带回的真实 token 扣费（如 totalTokens=514），
+            // 拿不到真实 token（total=0）才兜底补偿 5 积分
+            difyStreamingChatModel.onCharge(totalTokens -> {
+                if (totalTokens != null && totalTokens > 0) {
+                    log.info("对话中止，按真实 token 扣费: userId={}, tokens={}, model={}", userId, totalTokens, chatRequest.getModel());
+                    pointsService.deductChatPoints(userId, totalTokens, chatRequest.getModel(), chatRequest.getSessionId());
+                } else {
+                    log.info("对话中止，token 不可得，补偿扣费: userId={}, model={}", userId, chatRequest.getModel());
+                    pointsService.deductPoints(userId, 5, "对话中止");
+                }
+            });
             try {
-                streamingChatModel.chat(contextMessages, handler);
-            } finally {
-                log.info("[停止排查] 移除活跃 Dify 流, userId: {}", userId);
-                activeDifyModels.remove(userId);
+                streamingChatModel.chat(contextMessages,
+                    wrapDifyStopHandler(difyStreamingChatModel, handler, userId, tokenValue, chatRequest));
+            } catch (Exception e) {
+                activeDifyModels.remove(userId, difyStreamingChatModel);
+                throw e;
             }
         } else {
             log.info("[停止排查] 模型不是 DifyStreamingChatModel，走普通 chat");
+            SEND_IN_FLIGHT.remove(userId);
             streamingChatModel.chat(contextMessages, handler);
         }
         return emitter;
@@ -255,12 +314,14 @@ public class ChatServiceFacade implements IChatService {
         if (model != null) {
             log.info("用户 {} 主动停止聊天，已取消 Dify 流式任务", userId);
             model.cancel();
-        } else {
+        } else if (SEND_IN_FLIGHT.containsKey(userId)) {
             // 流式任务可能尚未注册（前端"发送后立即返回"时 /chat/stop 抢先到达），
             // 记录停止信号（带时间戳），sseChat 注册时消费它并直接跳过本次生成；
             // 若 3 秒内未被消费（说明流已结束/超时失败等），自动过期不影响后续消息
             STOP_REQUESTED.put(userId, System.currentTimeMillis());
-            log.warn("用户 {} 主动停止聊天，流式任务尚未注册，已记录停止信号等待消费", userId);
+            log.warn("用户 {} 主动停止聊天，流式任务尚未注册（发送进行中），已记录停止信号等待消费", userId);
+        } else {
+            log.info("用户 {} 主动停止聊天，当前无进行中的流式任务（已结束/已取消），忽略停止请求", userId);
         }
     }
 
@@ -636,6 +697,7 @@ public class ChatServiceFacade implements IChatService {
         return new StreamingChatResponseHandler() {
 
             private final StringBuilder messageBuffer = new StringBuilder();
+            private final AtomicBoolean errorSaved = new AtomicBoolean(false);
 
             @SneakyThrows
             @Override
@@ -654,28 +716,8 @@ public class ChatServiceFacade implements IChatService {
                     // 发送完成事件
                     SseMessageUtils.sendDone(userId);
 
-                    // 消息流完成，保存消息到数据库和内存
-                    String fullMessage = messageBuffer.toString();
-
-                    if (fullMessage.isEmpty()) {
-                          log.warn("接收到空消息");
-                    } else {
-                        // 提取 token 消耗数据
-                        Long totalTokens = 0L;
-                        if (completeResponse != null && completeResponse.tokenUsage() != null) {
-                            totalTokens = Long.valueOf(completeResponse.tokenUsage().totalTokenCount());
-                        }
-                        // 保存助手回复消息 (传入实际 the totalTokens)
-                        Long sessionIdLong = getOrCreateSessionId(userId, chatRequest);
-                        chatMessageService.saveChatMessage(userId, sessionIdLong, fullMessage, RoleType.ASSISTANT.getName(), chatRequest.getModel(), totalTokens);
-
-                        // 按 1 积分 = 200 Tokens 扣除用户积分
-                        if (totalTokens != null && totalTokens > 0) {
-                            String conversationId = sessionIdLong != null ? String.valueOf(sessionIdLong) : chatRequest.getSessionId();
-                            log.info("扣除积分: userId={}, tokens={}, model={}, sessionId={}", userId, totalTokens, chatRequest.getModel(), conversationId);
-                            pointsService.deductChatPoints(userId, totalTokens, chatRequest.getModel(), conversationId);
-                        }
-                    }
+                    // 消息流完成，保存消息到数据库并扣积分
+                    saveAssistantMessage(userId, tokenValue, chatRequest, messageBuffer.toString(), completeResponse);
 
                     // 关闭SSE连接
                     SseMessageUtils.completeConnection(userId, tokenValue);
@@ -688,13 +730,90 @@ public class ChatServiceFacade implements IChatService {
             @Override
             public void onError(Throwable error) {
                 try {
+                    String errMsg = error != null && error.getMessage() != null && !error.getMessage().isBlank()
+                        ? error.getMessage() : "请求失败，请稍后重试";
+                    // 失败回复同样入库（用户消息已保存），刷新会话后可见，避免仅前端假回复
+                    if (errorSaved.compareAndSet(false, true)) {
+                        try {
+                            Long sid = getOrCreateSessionId(userId, chatRequest);
+                            chatMessageService.saveChatMessage(userId, sid, errMsg, RoleType.ASSISTANT.getName(), chatRequest.getModel(), 0L);
+                        } catch (Exception ignore) {}
+                    }
                     // 发送错误事件
-                    SseMessageUtils.sendError(userId, error.getMessage());
-                    log.error("流式响应错误: {}", error.getMessage());
+                    SseMessageUtils.sendError(userId, errMsg);
+                    log.error("流式响应错误: {}", errMsg);
                     // 发送 done 信号并优雅断开连接以解除前端按钮的加载（转圈）状态
                     SseMessageUtils.sendDone(userId);
                     SseMessageUtils.completeConnection(userId, tokenValue);
                 } catch (Exception ignore) {}
+            }
+        };
+    }
+
+    /**
+     * 保存助手回复消息并按 token 扣除积分（不包含 SSE 推送，供停止后静默保存复用）
+     */
+    protected void saveAssistantMessage(Long userId, String tokenValue, ChatRequest chatRequest,
+                                        String fullMessage, ChatResponse completeResponse) {
+        if (fullMessage.isEmpty()) {
+            log.warn("接收到空消息");
+            return;
+        }
+        // 提取 token 消耗数据
+        Long totalTokens = 0L;
+        if (completeResponse != null && completeResponse.tokenUsage() != null) {
+            totalTokens = Long.valueOf(completeResponse.tokenUsage().totalTokenCount());
+        }
+        // 保存助手回复消息 (传入实际 the totalTokens)
+        Long sessionIdLong = getOrCreateSessionId(userId, chatRequest);
+        chatMessageService.saveChatMessage(userId, sessionIdLong, fullMessage, RoleType.ASSISTANT.getName(), chatRequest.getModel(), totalTokens);
+
+        // 按 1 积分 = 200 Tokens 扣除用户积分
+        if (totalTokens != null && totalTokens > 0) {
+            String conversationId = sessionIdLong != null ? String.valueOf(sessionIdLong) : chatRequest.getSessionId();
+            log.info("扣除积分: userId={}, tokens={}, model={}, sessionId={}", userId, totalTokens, chatRequest.getModel(), conversationId);
+            pointsService.deductChatPoints(userId, totalTokens, chatRequest.getModel(), conversationId);
+        }
+    }
+
+    /**
+     * Dify 停止场景专用包装处理器：
+     * 首 token 前按停止（Dify 服务端停不掉、流会跑完）时，连接已被前端断开，
+     * 流结束只保存与扣积分，不再推送 SSE（避免 done 事件污染该用户的其他连接）；
+     * 停止后也不再向已断开的连接推送内容片段
+     */
+    protected StreamingChatResponseHandler wrapDifyStopHandler(DifyStreamingChatModel model,
+                                                               StreamingChatResponseHandler delegate,
+                                                               Long userId, String tokenValue,
+                                                               ChatRequest chatRequest) {
+        return new StreamingChatResponseHandler() {
+            private final StringBuilder buffer = new StringBuilder();
+
+            @Override
+            public void onPartialResponse(String partialResponse) {
+                buffer.append(partialResponse);
+                if (!model.isStopRequested()) {
+                    delegate.onPartialResponse(partialResponse);
+                }
+            }
+
+            @Override
+            public void onCompleteResponse(ChatResponse completeResponse) {
+                if (model.isStopRequested()) {
+                    // 用户已停止：连接已断开，静默保存已生成内容（场景A半截/场景B完整），不推 SSE
+                    log.info("用户已停止，静默保存已生成内容: userId={}", userId);
+                    saveAssistantMessage(userId, tokenValue, chatRequest, buffer.toString(), completeResponse);
+                } else {
+                    delegate.onCompleteResponse(completeResponse);
+                }
+            }
+
+            @Override
+            public void onError(Throwable error) {
+                // 用户已主动停止时，后续错误事件（停止触发的 Dify 报错）不入库、不推送
+                if (!model.isStopRequested()) {
+                    delegate.onError(error);
+                }
             }
         };
     }

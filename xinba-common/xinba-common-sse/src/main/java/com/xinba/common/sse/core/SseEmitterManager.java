@@ -64,24 +64,11 @@ public class SseEmitterManager {
         emitters.put(token, emitter);
 
         // 当 emitter 完成、超时或发生错误时，从映射表中移除对应的 token
-        emitter.onCompletion(() -> {
-            SseEmitter remove = emitters.remove(token);
-            if (remove != null) {
-               remove.complete();
-            }
-        });
-        emitter.onTimeout(() -> {
-            SseEmitter remove = emitters.remove(token);
-            if (remove != null) {
-                remove.complete();
-            }
-        });
-        emitter.onError((e) -> {
-            SseEmitter remove = emitters.remove(token);
-            if (remove != null) {
-                remove.complete();
-            }
-        });
+        // 用 remove(token, emitter)（带值校验）：同一用户同一 token 复用连接时，
+        // 旧连接的延迟清理回调不能误删新连接
+        emitter.onCompletion(() -> emitters.remove(token, emitter));
+        emitter.onTimeout(() -> emitters.remove(token, emitter));
+        emitter.onError((e) -> emitters.remove(token, emitter));
 
         try {
             // 向客户端发送一条连接成功的事件
